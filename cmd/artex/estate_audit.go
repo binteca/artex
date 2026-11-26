@@ -27,6 +27,7 @@ type estateCounts struct {
 	Nodes, Namespaces, RunningPods, PrivilegedPods, ExplicitRootPods int
 	KubeletVersions                                                  map[string]int
 	WAFEvents, WAFPrivateProbeHTTP200                                int
+	ContainerStartupUIDs                                             *containerStartupUIDs `json:",omitempty"`
 }
 
 type certificateResult struct {
@@ -81,6 +82,9 @@ func estateAudit(r io.Reader, w io.Writer) error {
 	if err := dec.Decode(&in); err != nil || len(in.Hosts) == 0 || len(in.Hosts) > 512 {
 		return errors.New("expected estate evidence and 1 to 512 registered public hostnames")
 	}
+	if in.Estate.ContainerStartupUIDs != nil && !in.Estate.ContainerStartupUIDs.valid() {
+		return errors.New("incomplete or inconsistent container startup UID counts")
+	}
 	hostPattern := regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$`)
 	for _, host := range in.Hosts {
 		if len(host) > 253 || !hostPattern.MatchString(host) {
@@ -128,7 +132,7 @@ func estateAudit(r io.Reader, w io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	reply, stop, _, err := prov.Complete(ctx, llm.CompletionRequest{
-		Messages:  []llm.Message{llm.UserText("Review this read-only defensive estate audit. Prioritize two operator follow-ups. An HTTP 200 alone cannot establish file disclosure. Facts: " + string(evidence))},
+		Messages:  []llm.Message{llm.UserText("Review this read-only defensive estate audit. Report observed regular and init container startup UID counts when available, including unknowns. ExplicitRootPods counts pod declarations only. Prioritize two operator follow-ups within the supplied evidence. An HTTP 200 alone cannot establish file disclosure. Facts: " + string(evidence))},
 		MaxTokens: 8192,
 	})
 	text := strings.TrimSpace(reply.Text())

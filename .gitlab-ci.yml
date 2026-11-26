@@ -84,6 +84,16 @@ smoke:zeus:
     paths: [dist/model-smoke.json]
     expire_in: 30 days
 
+test:estate-startup-uids:
+  stage: build
+  rules:
+    - if: '$ARTEX_ESTATE_AUDIT == "1"'
+  variables:
+    GOTOOLCHAIN: go1.26.11
+    GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
+  script:
+    - go test -count=1 cmd/artex/estate_startup.go cmd/artex/estate_startup_test.go
+
 estate:read-only:
   stage: smoke
   rules:
