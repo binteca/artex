@@ -23,6 +23,7 @@ import (
 const defaultEstateProfile = "artex-pentest"
 
 type estateCounts struct {
+	TankBackupCapacity                                               *tankBackupCapacity `json:",omitempty"`
 	Observed                                                         string
 	Nodes, Namespaces, RunningPods, PrivilegedPods, ExplicitRootPods int
 	KubeletVersions                                                  map[string]int
@@ -85,6 +86,10 @@ func estateAudit(r io.Reader, w io.Writer) error {
 	if in.Estate.ContainerStartupUIDs != nil && !in.Estate.ContainerStartupUIDs.valid() {
 		return errors.New("incomplete or inconsistent container startup UID counts")
 	}
+	inodeStatus, err := in.Estate.TankBackupCapacity.inodeStatus(in.Estate.Observed)
+	if err != nil {
+		return err
+	}
 	hostPattern := regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$`)
 	for _, host := range in.Hosts {
 		if len(host) > 253 || !hostPattern.MatchString(host) {
@@ -123,16 +128,17 @@ func estateAudit(r io.Reader, w io.Writer) error {
 		counts[result.Status]++
 	}
 	evidence, err := json.Marshal(struct {
-		Estate estateCounts
-		TLS    map[string]int
-	}{in.Estate, counts})
+		Estate          estateCounts
+		TLS             map[string]int
+		TankInodeStatus string
+	}{in.Estate, counts, inodeStatus})
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	reply, stop, _, err := prov.Complete(ctx, llm.CompletionRequest{
-		Messages:  []llm.Message{llm.UserText("Review this read-only defensive estate audit. Report observed regular and init container startup UID counts when available, including unknowns. ExplicitRootPods counts pod declarations only. Prioritize two operator follow-ups within the supplied evidence. An HTTP 200 alone cannot establish file disclosure. Facts: " + string(evidence))},
+		Messages:  []llm.Message{llm.UserText("Review this read-only defensive estate audit. Report observed regular and init container startup UID counts when available, including unknowns. ExplicitRootPods counts pod declarations only. When TankInodeStatus is below 1% free, report the inode shortage even if free bytes are abundant. Prioritize two operator follow-ups within the supplied evidence. An HTTP 200 alone cannot establish file disclosure. Facts: " + string(evidence))},
 		MaxTokens: 8192,
 	})
 	text := strings.TrimSpace(reply.Text())
@@ -145,9 +151,10 @@ func estateAudit(r io.Reader, w io.Writer) error {
 		Estate                     estateCounts
 		Certificates               []certificateResult
 		TLSCounts                  map[string]int
+		TankInodeStatus            string
 		ModelCompleted             bool
 		Review                     string
-	}{version, estateModel, time.Now().UTC().Format(time.RFC3339), in.Estate, results, counts, ok, text}
+	}{version, estateModel, time.Now().UTC().Format(time.RFC3339), in.Estate, results, counts, inodeStatus, ok, text}
 	if err := json.NewEncoder(w).Encode(report); err != nil {
 		return err
 	}

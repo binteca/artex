@@ -1,0 +1,35 @@
+package main
+
+import (
+	"errors"
+	"time"
+)
+
+// A nil observation is valid for older inventories and unreachable storage.
+// Pointer counts distinguish exhausted capacity from missing input fields.
+type tankBackupCapacity struct {
+	MeasuredAt      time.Time
+	TotalInodes     uint64
+	AvailableInodes *uint64
+	AvailableBytes  *uint64
+}
+
+func (c *tankBackupCapacity) inodeStatus(observed string) (string, error) {
+	if c == nil {
+		return "unobserved", nil
+	}
+	if c.TotalInodes == 0 || c.AvailableInodes == nil || *c.AvailableInodes > c.TotalInodes || c.AvailableBytes == nil {
+		return "", errors.New("incomplete or inconsistent Tank capacity counts")
+	}
+	start, err := time.Parse(time.RFC3339Nano, observed)
+	if err != nil || c.MeasuredAt.IsZero() || c.MeasuredAt.Before(start.Add(-5*time.Minute)) || c.MeasuredAt.After(start.Add(5*time.Minute)) {
+		return "", errors.New("Tank measurement must be within five minutes of the estate observation")
+	}
+
+	// ceil(total / 100) is the first integer count with at least 1% free.
+	minimum := (c.TotalInodes-1)/100 + 1
+	if *c.AvailableInodes < minimum {
+		return "below 1% free", nil
+	}
+	return "at least 1% free", nil
+}
