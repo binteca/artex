@@ -33,3 +33,22 @@ func TestTankInodeStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestTankMeasurementPreservesCollectorTimestamp(t *testing.T) {
+	const timestamp = "2026-11-26T06:23:03.946360+00:00"
+	var c tankBackupCapacity
+	if err := json.Unmarshal([]byte(`{"MeasuredAt":"`+timestamp+`","TotalInodes":100,"AvailableInodes":0,"AvailableBytes":80}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.inodeStatus(timestamp); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt struct{ MeasuredAt string }
+	if err := json.Unmarshal(encoded, &receipt); err != nil || receipt.MeasuredAt != timestamp {
+		t.Fatalf("returned timestamp %q, error %v", receipt.MeasuredAt, err)
+	}
+}

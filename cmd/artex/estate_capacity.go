@@ -8,7 +8,7 @@ import (
 // A nil observation is valid for older inventories and unreachable storage.
 // Pointer counts distinguish exhausted capacity from missing input fields.
 type tankBackupCapacity struct {
-	MeasuredAt      time.Time
+	MeasuredAt      string
 	TotalInodes     uint64
 	AvailableInodes *uint64
 	AvailableBytes  *uint64
@@ -21,8 +21,9 @@ func (c *tankBackupCapacity) inodeStatus(observed string) (string, error) {
 	if c.TotalInodes == 0 || c.AvailableInodes == nil || *c.AvailableInodes > c.TotalInodes || c.AvailableBytes == nil {
 		return "", errors.New("incomplete or inconsistent Tank capacity counts")
 	}
-	start, err := time.Parse(time.RFC3339Nano, observed)
-	if err != nil || c.MeasuredAt.IsZero() || c.MeasuredAt.Before(start.Add(-5*time.Minute)) || c.MeasuredAt.After(start.Add(5*time.Minute)) {
+	start, startErr := time.Parse(time.RFC3339Nano, observed)
+	measured, sampleErr := time.Parse(time.RFC3339Nano, c.MeasuredAt)
+	if startErr != nil || sampleErr != nil || measured.Before(start.Add(-5*time.Minute)) || measured.After(start.Add(5*time.Minute)) {
 		return "", errors.New("Tank measurement must be within five minutes of the estate observation")
 	}
 
