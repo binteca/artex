@@ -23,9 +23,10 @@ import (
 const defaultEstateProfile = "artex-pentest"
 
 type estateCounts struct {
-	RestoreClassBindings                                             *restoreClassCounts `json:",omitempty"`
-	TankBackupCapacity                                               *tankBackupCapacity `json:",omitempty"`
-	TankArchiveCapacity                                              *tankBackupCapacity `json:",omitempty"`
+	TankNightlyCoverage                                              *tankNightlyCoverage `json:",omitempty"`
+	RestoreClassBindings                                             *restoreClassCounts  `json:",omitempty"`
+	TankBackupCapacity                                               *tankBackupCapacity  `json:",omitempty"`
+	TankArchiveCapacity                                              *tankBackupCapacity  `json:",omitempty"`
 	Observed                                                         string
 	Nodes, Namespaces, RunningPods, PrivilegedPods, ExplicitRootPods int
 	KubeletVersions                                                  map[string]int
@@ -85,6 +86,9 @@ func estateAudit(r io.Reader, w io.Writer) error {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil || len(in.Hosts) == 0 || len(in.Hosts) > 512 {
 		return errors.New("expected estate evidence and 1 to 512 registered public hostnames")
+	}
+	if !in.Estate.TankNightlyCoverage.valid(in.Estate.Observed) {
+		return fmt.Errorf("invalid Tank nightly claim coverage")
 	}
 	if !in.Estate.RestoreClassBindings.valid() {
 		return errors.New("incomplete or inconsistent restore-class binding counts")
@@ -149,7 +153,7 @@ func estateAudit(r io.Reader, w io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	reply, stop, _, err := prov.Complete(ctx, llm.CompletionRequest{
-		Messages:  []llm.Message{llm.UserText("Review this read-only defensive estate audit. Report observed regular and init container startup UID counts when available, including unknowns. ExplicitRootPods counts pod declarations only. Report the nightly backup filesystem (TankInodeStatus) and outer archive filesystem (TankArchiveInodeStatus) separately. Flag either filesystem below 1% free inodes even if free bytes are abundant. An unobserved filesystem has unknown capacity. Report restore-class binding counts when supplied. WarnOnly allows requests to proceed under that policy. NoVerifiedBinding means the fixed collector could not verify the standard namespace restriction. Prioritize two operator follow-ups within the supplied evidence. Use WAFCoverage to distinguish the sample from the complete restored days. Report both counts when available. An HTTP 200 alone cannot establish file disclosure. Facts: " + string(evidence))},
+		Messages:  []llm.Message{llm.UserText("Review this read-only defensive estate audit. Report observed regular and init container startup UID counts when available, including unknowns. ExplicitRootPods counts pod declarations only. Report the nightly backup filesystem (TankInodeStatus) and outer archive filesystem (TankArchiveInodeStatus) separately. Flag either filesystem below 1% free inodes even if free bytes are abundant. An unobserved filesystem has unknown capacity. Report TankNightlyCoverage when present, including Covered/Bound, MountedCovered/Mounted, WithoutAnyBackup and the measured run date. These counts exclude the isolated recovery namespace and do not verify restores. Outside-policy claims may include intentional exclusions. Report restore-class binding counts when supplied. WarnOnly allows requests to proceed under that policy. NoVerifiedBinding means the fixed collector could not verify the standard namespace restriction. Prioritize two operator follow-ups within the supplied evidence. Use WAFCoverage to distinguish the sample from the complete restored days. Report both counts when available. An HTTP 200 alone cannot establish file disclosure. Facts: " + string(evidence))},
 		MaxTokens: 8192,
 	})
 	text := strings.TrimSpace(reply.Text())

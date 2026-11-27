@@ -92,7 +92,7 @@ test:estate-evidence:
     GOTOOLCHAIN: go1.26.11
     GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
   script:
-    - go test -count=1 cmd/artex/estate_startup.go cmd/artex/estate_capacity.go cmd/artex/estate_restore.go cmd/artex/estate_restore_test.go cmd/artex/estate_startup_test.go cmd/artex/estate_capacity_test.go cmd/artex/estate_waf.go cmd/artex/estate_waf_test.go
+    - go test -count=1 cmd/artex/estate_backup.go cmd/artex/estate_backup_test.go cmd/artex/estate_startup.go cmd/artex/estate_capacity.go cmd/artex/estate_restore.go cmd/artex/estate_restore_test.go cmd/artex/estate_startup_test.go cmd/artex/estate_capacity_test.go cmd/artex/estate_waf.go cmd/artex/estate_waf_test.go
     - python3 -m unittest discover -s ci -p 'test_estate_*.py'
 
 estate:read-only:
