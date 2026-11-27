@@ -28,6 +28,7 @@ type estateCounts struct {
 	Nodes, Namespaces, RunningPods, PrivilegedPods, ExplicitRootPods int
 	KubeletVersions                                                  map[string]int
 	WAFEvents, WAFPrivateProbeHTTP200                                int
+	WAFDays                                                          []wafDay              `json:",omitempty"`
 	ContainerStartupUIDs                                             *containerStartupUIDs `json:",omitempty"`
 }
 
@@ -90,6 +91,10 @@ func estateAudit(r io.Reader, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	coverage, err := wafCoverage(in.Estate.WAFDays, in.Estate.Observed, in.Estate.WAFEvents, in.Estate.WAFPrivateProbeHTTP200)
+	if err != nil {
+		return err
+	}
 	hostPattern := regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$`)
 	for _, host := range in.Hosts {
 		if len(host) > 253 || !hostPattern.MatchString(host) {
@@ -131,14 +136,15 @@ func estateAudit(r io.Reader, w io.Writer) error {
 		Estate          estateCounts
 		TLS             map[string]int
 		TankInodeStatus string
-	}{in.Estate, counts, inodeStatus})
+		WAFCoverage     string
+	}{in.Estate, counts, inodeStatus, coverage})
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	reply, stop, _, err := prov.Complete(ctx, llm.CompletionRequest{
-		Messages:  []llm.Message{llm.UserText("Review this read-only defensive estate audit. Report observed regular and init container startup UID counts when available, including unknowns. ExplicitRootPods counts pod declarations only. When TankInodeStatus is below 1% free, report the inode shortage even if free bytes are abundant. Prioritize two operator follow-ups within the supplied evidence. An HTTP 200 alone cannot establish file disclosure. Facts: " + string(evidence))},
+		Messages:  []llm.Message{llm.UserText("Review this read-only defensive estate audit. Report observed regular and init container startup UID counts when available, including unknowns. ExplicitRootPods counts pod declarations only. When TankInodeStatus is below 1% free, report the inode shortage even if free bytes are abundant. Prioritize two operator follow-ups within the supplied evidence. Use WAFCoverage to distinguish the sample from the complete restored days. Report both counts when available. An HTTP 200 alone cannot establish file disclosure. Facts: " + string(evidence))},
 		MaxTokens: 8192,
 	})
 	text := strings.TrimSpace(reply.Text())
@@ -152,9 +158,10 @@ func estateAudit(r io.Reader, w io.Writer) error {
 		Certificates               []certificateResult
 		TLSCounts                  map[string]int
 		TankInodeStatus            string
+		WAFCoverage                string
 		ModelCompleted             bool
 		Review                     string
-	}{version, estateModel, time.Now().UTC().Format(time.RFC3339), in.Estate, results, counts, inodeStatus, ok, text}
+	}{version, estateModel, time.Now().UTC().Format(time.RFC3339), in.Estate, results, counts, inodeStatus, coverage, ok, text}
 	if err := json.NewEncoder(w).Encode(report); err != nil {
 		return err
 	}
