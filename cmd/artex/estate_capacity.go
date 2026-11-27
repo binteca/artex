@@ -34,3 +34,19 @@ func (c *tankBackupCapacity) inodeStatus(observed string) (string, error) {
 	}
 	return "at least 1% free", nil
 }
+
+type tankInodeStatuses struct {
+	TankInodeStatus        string
+	TankArchiveInodeStatus string
+}
+
+func classifyTankInodes(observed string, nightly, archive *tankBackupCapacity) (tankInodeStatuses, error) {
+	var status tankInodeStatuses
+	var err error
+	status.TankInodeStatus, err = nightly.inodeStatus(observed)
+	if err != nil {
+		return status, err
+	}
+	status.TankArchiveInodeStatus, err = archive.inodeStatus(observed)
+	return status, err
+}
