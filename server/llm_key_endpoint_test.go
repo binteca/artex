@@ -164,3 +164,47 @@ func TestStoredProfileKeyOnlyForStoredEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestGlobalEnvKeyForModelsOnlyOnConfiguredRoute(t *testing.T) {
+	newBearerRecorder := func() (*httptest.Server, *atomic.Int32, *atomic.Value) {
+		var hits atomic.Int32
+		var auth atomic.Value
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			auth.Store(r.Header.Get("Authorization"))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"zeus/profile/artex-pentest"}]}`))
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &hits, &auth
+	}
+
+	saved, savedHits, savedAuth := newBearerRecorder()
+	other, otherHits, _ := newBearerRecorder()
+
+	s := &Server{allowLoopbackModels: true}
+	s.llmCfg = agent.ConfigFrom("openai", "zeus/profile/artex-pentest", saved.URL, "global-zeus-secret", "")
+
+	// Different base_url must NOT receive the global key.
+	resp := postJSON(t, s.pgListModels, "/api/llm/models", map[string]any{
+		"provider": "openai",
+		"base_url": other.URL,
+		"api_key":  "",
+	})
+	if otherHits.Load() != 0 || resp["ok"] != false {
+		t.Fatalf("global key leaked to foreign host: hits=%d resp=%v", otherHits.Load(), resp)
+	}
+
+	// Exact configured route receives the global key.
+	okResp := postJSON(t, s.pgListModels, "/api/llm/models", map[string]any{
+		"provider": "openai",
+		"base_url": saved.URL,
+		"api_key":  "",
+	})
+	if okResp["ok"] != true {
+		t.Fatalf("expected ok=true for configured route, got %v", okResp)
+	}
+	if got, _ := savedAuth.Load().(string); savedHits.Load() != 1 || got != "Bearer global-zeus-secret" {
+		t.Fatalf("global key not used for its configured endpoint: hits=%d auth=%q", savedHits.Load(), got)
+	}
+}

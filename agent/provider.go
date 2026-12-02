@@ -261,15 +261,21 @@ func defaultZeusProfile() string {
 //	ARTEX_LLM_PROXY          = proxy URL       (optional; http/https/socks5)
 //	ARTEX_LLM_API_KEY        = gateway token   (bedrock-gateway)
 //	ARTEX_LLM_CUSTOM_HEADERS = static headers  (bedrock-gateway, one Name: Value per line)
-//	ANTHROPIC_API_KEY / OPENAI_API_KEY = credentials (unused for ollama/bedrock-gateway)
+//	ARTEX_ANTHROPIC_API_KEY / ARTEX_OPENAI_API_KEY (or legacy ANTHROPIC_API_KEY / OPENAI_API_KEY) = credentials (unused for ollama/bedrock-gateway)
 func FromEnv() (Config, bool) {
 	// Case- and space-insensitive: "Ollama" used to miss every case below and
 	// fall through to anthropic, sending ANTHROPIC_API_KEY to the Ollama base URL.
 	prov := strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_LLM_PROVIDER")))
 	zeusKey := strings.TrimSpace(os.Getenv("ARTEX_ZEUS_API_KEY"))
 	zeusURL := strings.TrimSpace(os.Getenv("ARTEX_ZEUS_BASE_URL"))
-	anthKey := os.Getenv("ANTHROPIC_API_KEY")
-	oaiKey := os.Getenv("OPENAI_API_KEY")
+	anthKey := strings.TrimSpace(os.Getenv("ARTEX_ANTHROPIC_API_KEY"))
+	if anthKey == "" {
+		anthKey = os.Getenv("ANTHROPIC_API_KEY")
+	}
+	oaiKey := strings.TrimSpace(os.Getenv("ARTEX_OPENAI_API_KEY"))
+	if oaiKey == "" {
+		oaiKey = os.Getenv("OPENAI_API_KEY")
+	}
 
 	if prov == "" {
 		switch {

@@ -266,7 +266,7 @@ export default function LLMRecordsPage() {
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative max-w-sm flex-1">
+        <div className="relative min-w-[180px] max-w-sm flex-1">
           <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder={t("Search Session ID...")}
@@ -378,37 +378,33 @@ export default function LLMRecordsPage() {
       {/* History table + inline detail (Burp-style split) */}
       <div className="flex h-[calc(100vh-13rem)] min-h-0 flex-col gap-3">
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
-          <div className="min-h-0 flex-1 overflow-auto">
-            <Table>
-              <TableHeader className="sticky top-0 z-10 bg-card">
-                <TableRow>
-                  <TableHead className="w-[130px]">{t("Time")}</TableHead>
-                  <TableHead className="w-[60px]">{t("Task")}</TableHead>
-                  <TableHead className="w-[90px]">{t("Worker")}</TableHead>
-                  <TableHead className="w-[100px]">{t("Profile")}</TableHead>
-                  <TableHead className="w-[140px]">{t("Model")}</TableHead>
-                  <TableHead className="w-[70px]">{t("Latency")}</TableHead>
-                  <TableHead className="w-[90px]">{t("Tokens")}</TableHead>
-                  <TableHead className="w-[60px]">{t("Status")}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {loading && records.length === 0 ? (
+          {loading && records.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <Loader2Icon className="h-5 w-5 animate-spin text-muted-foreground" />
+            </div>
+          ) : records.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
+              {!recKnown || recEnabled
+                ? t("No LLM call records yet")
+                : t("LLM call recording is off. Turn on the Recording toggle above to start capturing calls.")}
+            </div>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-auto">
+              <Table>
+                <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center">
-                      <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
-                    </TableCell>
+                    <TableHead className="w-[130px] whitespace-nowrap">{t("Time")}</TableHead>
+                    <TableHead className="w-[60px] whitespace-nowrap">{t("Task")}</TableHead>
+                    <TableHead className="w-[90px] whitespace-nowrap">{t("Worker")}</TableHead>
+                    <TableHead className="w-[100px] whitespace-nowrap">{t("Profile")}</TableHead>
+                    <TableHead className="w-[140px] whitespace-nowrap">{t("Model")}</TableHead>
+                    <TableHead className="w-[70px] whitespace-nowrap">{t("Latency")}</TableHead>
+                    <TableHead className="w-[90px] whitespace-nowrap">{t("Tokens")}</TableHead>
+                    <TableHead className="w-[60px] whitespace-nowrap">{t("Status")}</TableHead>
                   </TableRow>
-                ) : records.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
-                      {!recKnown || recEnabled
-                        ? t("No LLM call records yet")
-                        : t("LLM call recording is off. Turn on the Recording toggle above to start capturing calls.")}
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  records.map((rec) => (
+                </TableHeader>
+                <TableBody>
+                  {records.map((rec) => (
                     <TableRow
                       key={rec.id}
                       className={cn("cursor-pointer", selected?.id === rec.id && "bg-accent hover:bg-accent")}
@@ -453,11 +449,11 @@ export default function LLMRecordsPage() {
                         )}
                       </TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
         </Card>
 
         {/* Inline detail panel */}

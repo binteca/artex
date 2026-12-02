@@ -47,10 +47,13 @@ func TestScrubSecretEnvClearsBedrockGatewayCredentials(t *testing.T) {
 	// Set these independently of secretEnv so the test catches missing entries.
 	t.Setenv("ARTEX_LLM_API_KEY", "synthetic-gateway-token")
 	t.Setenv("ARTEX_LLM_CUSTOM_HEADERS", "X-Example-Secret: synthetic-header-value")
+	t.Setenv("ARTEX_ZEUS_API_KEY", "synthetic-zeus-token")
+	t.Setenv("ARTEX_ANTHROPIC_API_KEY", "synthetic-artex-anthropic")
+	t.Setenv("ARTEX_OPENAI_API_KEY", "synthetic-artex-openai")
 
 	ScrubSecretEnv()
 
-	for _, k := range []string{"ARTEX_LLM_API_KEY", "ARTEX_LLM_CUSTOM_HEADERS"} {
+	for _, k := range []string{"ARTEX_LLM_API_KEY", "ARTEX_LLM_CUSTOM_HEADERS", "ARTEX_ZEUS_API_KEY", "ARTEX_ANTHROPIC_API_KEY", "ARTEX_OPENAI_API_KEY"} {
 		if _, ok := os.LookupEnv(k); ok {
 			t.Errorf("%s is still set after ScrubSecretEnv", k)
 		}

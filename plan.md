@@ -1,0 +1,16 @@
+# Artex — Plan
+
+## Architecture & Operational Direction
+- Operate `artex` as a native Go 1.26 systemd service on `lab01` (`artex.service`, `127.0.0.1:3203`, MITM proxy `127.0.0.1:8788`), reachable strictly over estate WireGuard TLS at `https://artex.int` (alias `https://artex.binteca.int`, Rule #68: SSL-only on `:443`, never gated, Binteca Internal Root CA).
+- Route all LLM inference through the internal Zeus super gateway (`http://127.0.0.1:3188/v1`, profile `artex-pentest`, `zeus/profile/artex-pentest`) using Artex's vaulted scoped virtual key (`apps/artex-prod-zeus-api-key`) with zero free-tier models (Rule #58).
+- Keep all Linux/web builds strictly on GitLab CI (`binteca/security/artex`, `lab01` runner #3 `kvm`, Go 1.26.11) and deploy verified artifacts strictly through JCDS (`jcds remote prepare-release` + `jcds remote deploy`).
+- Pair cleanly with the companion native client suite in `Binteca/Security/artex-ui` (macOS Workbench, Android APK built on Arch VM runner #7, iOS TestFlight).
+
+## Go-Live & Post-Release Milestones
+1. **Go-Live Acceptance (Current)**: Complete `jcds standards` conformance (`0` FAIL, `0` WARN), Rule #37 desktop/mobile UI polish verification, live Zeus `POST /api/llm/test` + `POST /api/llm/models` verification, native backup drill, and `"released": true` cutover with clean `jcds-monitor` state.
+2. **Recurring `lab01` PostgreSQL + Data Backup Enrollment**: Extend `lab01`'s automated nightly backup + Cerebellum off-host vaulting to include the native PostgreSQL 15 `artex` database dump and `/opt/artex/data` alongside `/etc/jcds/env/artex-prod.env`, followed by a scheduled cold-restore drill.
+3. **Dedicated Executor Isolation (Optional Hardening)**: Evaluate running `artex` with a dedicated unprivileged Linux executor UID (`-exec-uid <uid>`) via a reviewed systemd/helper posture so agent tool shells cannot inspect `prodsvc`-owned state, clearing the degraded-isolation UI banner.
+4. **Upstream Sync Discipline**: Periodically review and merge `upstream` (`BaaRai/ARTEX`) improvements while preserving Binteca's native `lab01` driver, Zeus gateway integration, `ARTEX_*` env scrubbing, and Rule #37/#68 compliance.
+
+## Update Triggers
+- Any change to `jcds.config`, `start.sh`, `docs/BINTECA.md`, Zeus model profile routing, or `lab01` PostgreSQL/backup posture updates `status.md`, `plan.md`, and `PREGOLIVE.md` in the same commit.

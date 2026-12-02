@@ -15,6 +15,8 @@ import (
 func TestFromEnvProviderIsCaseInsensitive(t *testing.T) {
 	t.Setenv("ARTEX_ZEUS_API_KEY", "")
 	t.Setenv("ARTEX_ZEUS_BASE_URL", "")
+	t.Setenv("ARTEX_ANTHROPIC_API_KEY", "")
+	t.Setenv("ARTEX_OPENAI_API_KEY", "")
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
 	t.Setenv("OPENAI_API_KEY", "sk-oai")
 	t.Setenv("ARTEX_LLM_BASE_URL", "")
@@ -38,6 +40,18 @@ func TestFromEnvProviderIsCaseInsensitive(t *testing.T) {
 		if c.Format != tc.want || c.APIKey != tc.key {
 			t.Fatalf("%q: format=%v key=%q, want format=%v key=%q", tc.env, c.Format, c.APIKey, tc.want, tc.key)
 		}
+	}
+
+	// Project-prefixed ARTEX_ANTHROPIC_API_KEY / ARTEX_OPENAI_API_KEY take precedence over legacy names.
+	t.Setenv("ARTEX_ANTHROPIC_API_KEY", "sk-artex-ant")
+	t.Setenv("ARTEX_OPENAI_API_KEY", "sk-artex-oai")
+	t.Setenv("ARTEX_LLM_PROVIDER", "anthropic")
+	if c, ok := FromEnv(); !ok || c.APIKey != "sk-artex-ant" {
+		t.Fatalf("prefixed anthropic key: ok=%v key=%q", ok, c.APIKey)
+	}
+	t.Setenv("ARTEX_LLM_PROVIDER", "openai")
+	if c, ok := FromEnv(); !ok || c.APIKey != "sk-artex-oai" {
+		t.Fatalf("prefixed openai key: ok=%v key=%q", ok, c.APIKey)
 	}
 }
 

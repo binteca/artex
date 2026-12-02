@@ -35,15 +35,22 @@ done
 # leading zeros, which $((KEEP + 1)) would read as octal.
 case "$KEEP" in (*[!0-9]*|''|0*) echo "--keep must be a positive integer" >&2; exit 2 ;; esac
 
-# Compose reads .env for credentials; source it for the dump command too.
-if [ -f .env ]; then
+# Load stage environment: prefer delivered /etc/jcds/env/artex-prod.env (Rule #31)
+# on native hosts, falling back to local .env in dev.
+if [ -r /etc/jcds/env/artex-prod.env ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . /etc/jcds/env/artex-prod.env
+  set +a
+elif [ -f .env ]; then
   set -a
   # shellcheck disable=SC1091
   . ./.env
   set +a
 fi
-PGUSER_NAME="${POSTGRES_USER:-artex}"
-PGDATABASE_NAME="${POSTGRES_DB:-artex}"
+PGUSER_NAME="${ARTEX_PG_USER:-${POSTGRES_USER:-artex}}"
+PGDATABASE_NAME="${ARTEX_PG_DBNAME:-${POSTGRES_DB:-artex}}"
+DATA_DIR="${ARTEX_DATA_DIR:-data}"
 
 mkdir -p "$OUTPUT_DIR"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
@@ -53,9 +60,21 @@ if [ -e "$DB_OUT" ]; then
   exit 1
 fi
 
-if ! docker compose exec -T postgres pg_dump -U "$PGUSER_NAME" "$PGDATABASE_NAME" | gzip > "$DB_OUT"; then
+if [ -n "${ARTEX_PG_DSN:-}" ] && command -v pg_dump >/dev/null 2>&1; then
+  if ! pg_dump "$ARTEX_PG_DSN" | gzip > "$DB_OUT"; then
+    rm -f "$DB_OUT"
+    echo "native pg_dump failed" >&2
+    exit 1
+  fi
+elif command -v docker >/dev/null 2>&1; then
+  if ! docker compose exec -T postgres pg_dump -U "$PGUSER_NAME" "$PGDATABASE_NAME" | gzip > "$DB_OUT"; then
+    rm -f "$DB_OUT"
+    echo "pg_dump failed (is the stack running?)" >&2
+    exit 1
+  fi
+else
   rm -f "$DB_OUT"
-  echo "pg_dump failed (is the stack running?)" >&2
+  echo "neither native pg_dump+ARTEX_PG_DSN nor docker compose is available" >&2
   exit 1
 fi
 gzip -t "$DB_OUT"
@@ -63,17 +82,9 @@ echo "wrote $DB_OUT ($(du -h "$DB_OUT" | cut -f1))"
 
 if [ "$WITH_DATA" -eq 1 ]; then
   DATA_OUT="$OUTPUT_DIR/artex-data-$TS.tar.gz"
-  # data/ contains files written by the container (root); unreadable ones make
-  # tar exit 2. Fail loudly rather than ship a partial archive.
-  # Note: with docker-compose.desktop.yml, data lives in a named Docker volume
-  # rather than host ./data; back it up via:
-  #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data
-  # or archive the Compose project's data volume (check names with
-  # `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes`):
-  #   docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/artex-data.tar.gz -C /from .
-  if ! tar -czf "$DATA_OUT" data 2>"$OUTPUT_DIR/.tar.err"; then
+  if ! tar -czf "$DATA_OUT" -C "$(dirname "$DATA_DIR")" "$(basename "$DATA_DIR")" 2>"$OUTPUT_DIR/.tar.err"; then
     rm -f "$DATA_OUT"
-    echo "data archive failed (run as root so container-written files are readable):" >&2
+    echo "data archive failed:" >&2
     head -5 "$OUTPUT_DIR/.tar.err" >&2
     rm -f "$OUTPUT_DIR/.tar.err"
     exit 1

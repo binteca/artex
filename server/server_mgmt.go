@@ -2719,8 +2719,8 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			req.Proxy = storedProfile.Proxy
 		}
 	}
-	// Resolve API key: form input > profile stored key. The stored key is only
-	// sent over the exact endpoint and proxy route it was saved for.
+	// Resolve API key: form input > profile stored key > global env/active config key.
+	// Any stored/global key is only sent over the exact endpoint and proxy route it was configured for.
 	apiKey := strings.TrimSpace(req.APIKey)
 	withheld := false
 	if apiKey == "" && storedProfile != nil {
@@ -2728,6 +2728,18 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			apiKey = storedProfile.APIKey
 		} else {
 			withheld = storedProfile.APIKey != ""
+		}
+	}
+	if apiKey == "" {
+		s.cfgMu.Lock()
+		global := s.llmCfg
+		s.cfgMu.Unlock()
+		if global.APIKey != "" {
+			if sameLLMRoute(req.Provider, req.BaseURL, req.Proxy, global.Provider(), global.BaseURL, global.Proxy) {
+				apiKey = strings.TrimSpace(global.APIKey)
+			} else {
+				withheld = true
+			}
 		}
 	}
 	provider := strings.TrimSpace(req.Provider)
