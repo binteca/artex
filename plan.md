@@ -7,8 +7,8 @@
 - Pair cleanly with the companion native client suite in `Binteca/Security/artex-ui` (macOS Workbench, Android APK built on Arch VM runner #7, iOS TestFlight).
 
 ## Go-Live & Post-Release Milestones
-1. **Go-Live Acceptance (Current)**: Complete `jcds standards` conformance (`0` FAIL, `0` WARN), Rule #37 desktop/mobile UI polish verification, live Zeus `POST /api/llm/test` + `POST /api/llm/models` verification, native backup drill, and `"released": true` cutover with clean `jcds-monitor` state.
-2. **Recurring `lab01` PostgreSQL + Data Backup Enrollment**: Extend `lab01`'s automated nightly backup + Cerebellum off-host vaulting to include the native PostgreSQL 15 `artex` database dump and `/opt/artex/data` alongside `/etc/jcds/env/artex-prod.env`, followed by a scheduled cold-restore drill.
+1. **Go-Live Acceptance (Completed 2026-12-02)**: Achieved `jcds standards` conformance (`0` FAIL, `0` WARN), verified Rule #37 desktop/mobile UI polish, live Zeus `POST /api/llm/test` + `POST /api/llm/models`, non-destructive native `scripts/backup.sh --with-data` drill, and cut over to `"released": true` on `lab01`.
+2. **Recurring `lab01` PostgreSQL + Data Backup Enrollment**: Extend `lab01`'s automated nightly backup + Cerebellum off-host vaulting to include the native PostgreSQL 15 `artex` database dump (`ancops-pgdata` cluster) and `/opt/artex/data` alongside `/etc/jcds/env/artex-prod.env`, followed by a scheduled cold-restore drill.
 3. **Dedicated Executor Isolation (Optional Hardening)**: Evaluate running `artex` with a dedicated unprivileged Linux executor UID (`-exec-uid <uid>`) via a reviewed systemd/helper posture so agent tool shells cannot inspect `prodsvc`-owned state, clearing the degraded-isolation UI banner.
 4. **Upstream Sync Discipline**: Periodically review and merge `upstream` (`BaaRai/ARTEX`) improvements while preserving Binteca's native `lab01` driver, Zeus gateway integration, `ARTEX_*` env scrubbing, and Rule #37/#68 compliance.
 
