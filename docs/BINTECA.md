@@ -13,6 +13,30 @@ lab01 runner, ID 3 and tag `kvm`, with Go 1.26.11. The build job produces a
 tar archive, binary/archive SHA-256 checksums and a source/job receipt under
 `dist/`. No GitHub Actions or GitHub release is used.
 
+## Production deployment (`lab01`, Rule #68)
+
+Artex runs as a native Go systemd service (`artex.service`) on `lab01`
+(`/opt/artex`), registered in JCDS on port `3203` and served exclusively over
+estate WireGuard TLS (`https://artex.int`, alias `https://artex.binteca.int`,
+SSL-only on port 443, never gated per Rule #68, signed by `Binteca Internal Root CA`):
+
+- **Binary delivery (no host builds):** stage the verified GitLab CI Linux
+  `amd64` binary onto `lab01` via `jcds remote prepare-release lab01 artex --stage-file <artex> artex.next --sha256 <sha256>`
+  and `--activate-file artex.next artex`, then deploy through JCDS:
+  `./jcds remote deploy lab01 ~/Projects/Binteca/Security/artex prod --latest`.
+- **Loopback isolation (Rule #5):** `start.sh prod` binds the HTTP API strictly
+  to `127.0.0.1:3203`, runs the server-side MITM traffic proxy on
+  `127.0.0.1:8788`, trusts local Apache `X-Forwarded-*` from `127.0.0.1/32`,
+  and passes `-exec-uid -1` for non-root systemd supervision (`User=prodsvc`).
+- **Persistent state & secrets (Rule #31):** runtime environment is delivered to
+  `/etc/jcds/env/artex-prod.env` from the `artex:prod` JCDS secret-store bucket.
+  Persistent data lives in `/opt/artex/data`, skills in `/opt/artex/skills`,
+  JWT/encryption keys in `/opt/artex/keys` (`0700`), and PostgreSQL storage in
+  the dedicated `artex` database on `lab01`'s native PostgreSQL 15 instance
+  (`127.0.0.1:5432`).
+- **Admin credential:** `ARTEX` administrator password is stored in JCDS Vault
+  at `apps/artex-lab01-admin`.
+
 ## Zeus model smoke run
 
 `ci/zeus-smoke.py` starts the actual compiled application on loopback with a
@@ -37,5 +61,4 @@ logs, fixture credentials and the database are excluded from artifacts.
 
 This smoke run starts no assessment tasks and contacts no scan targets. A
 passing connection test establishes API compatibility, not assessment quality.
-Persistent operation and estate scanning require actual JCDS runtime onboarding
-and a defined assessment scope. Daybreak is not configured.
+Daybreak is not configured.

@@ -33,12 +33,16 @@ Thumbs.db
 
 # single-binary artifact with embedded frontend
 /artex
+/artex.next
 # intermediate artifacts left next to the executable by one-click update (staging file / backup / failed version / upgrade marker)
 /artex.new
 /artex.new.sha256
 /artex.old
 /artex.failed
 /artex.upgrade.json
+/.artex.pid
+/.pids.json
+/artex.log
 /server/webui/dist/
 /dist/
 
