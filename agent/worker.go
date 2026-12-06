@@ -64,8 +64,9 @@ type Worker struct {
 	findingRecorder FindingRecorder
 	// triage is the advisory decision-model client for closed-list judgements,
 	// handed to the per-run ToolSet (see agent/triage.go). nil = off.
-	triage      TriageClient
-	prov        llm.Provider
+	triage     TriageClient
+	openVerify *OpenVerifyClient
+	prov       llm.Provider
 	model       string
 	workDir     string
 	proxyAddr   string
@@ -560,6 +561,18 @@ func (w *Worker) Execute(ctx context.Context, name string, taskID int64, as *db.
 // This keeps Worker continuation identical to the regular agent chat flow.
 func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	return w.execute(ctx, name, taskID, as, ts, intent, hooks, emit, enr, notifyFinding, strings.TrimSpace(requestID), strings.TrimSpace(message))
+}
+
+// SetOpenVerifyClient installs (or, with nil, removes) the OpenVerify client on the worker.
+func (w *Worker) SetOpenVerifyClient(c *OpenVerifyClient) { w.openVerify = c }
+
+// OpenVerifyProgressTracker creates a trajectory ProgressTracker backed by the worker's
+// OpenVerify client, returning nil if OpenVerify is not configured on the worker.
+func (w *Worker) OpenVerifyProgressTracker(objective string) *ProgressTracker {
+	if w == nil || w.openVerify == nil {
+		return nil
+	}
+	return NewProgressTracker(w.openVerify, objective, OpenVerifyTrackOptions{Domain: openVerifyDefaultDomain})
 }
 
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {

@@ -188,3 +188,21 @@ func estateAudit(r io.Reader, w io.Writer) error {
 	}
 	return nil
 }
+
+// verifyEstateAuditReview scores a defensive estate audit review against its
+// observed facts via Zeus OpenVerify (profile artex-pentest, domain security_pentest).
+func verifyEstateAuditReview(ctx context.Context, profile, gateway, key, evidenceJSON, reviewText string) (*agent.OpenVerifyTrackResponse, error) {
+	if strings.TrimSpace(profile) == "" {
+		profile = defaultEstateProfile
+	}
+	client := agent.NewOpenVerifyClient(agent.OpenVerifyConfig{
+		ZeusBaseURL: gateway,
+		ZeusAPIKey:  key,
+		ZeusProfile: profile,
+		Domain:      "security_pentest",
+	})
+	return agent.VerifyPentestTrajectory(ctx, client, "Verify defensive estate audit facts and review fidelity", []string{
+		"Observed Facts JSON: " + evidenceJSON,
+		"Generated Audit Review: " + reviewText,
+	})
+}
