@@ -11,13 +11,13 @@
 #   --output-dir   where to write (default backups/, relative to the repo root)
 #
 # The database dump runs inside the postgres compose service, so no psql client
-# is needed on the host. Restore:
+# is needed on the host. Restore into an empty database:
 #   gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
-#     psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+#     sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { sed -n '2,15p' "$0" | sed 's/^# \?//'; }
+usage() { sed -n '2,16p' "$0" | sed -E 's/^# ?//'; }
 
 KEEP=14
 OUTPUT_DIR="backups"
@@ -60,21 +60,37 @@ if [ -e "$DB_OUT" ]; then
   exit 1
 fi
 
+COMPOSE_CMD=()
+detect_compose() {
+  local ver
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    COMPOSE_CMD=(docker compose)
+    return 0
+  elif command -v docker-compose >/dev/null 2>&1; then
+    ver="$(docker-compose --version 2>/dev/null || true)"
+    if [[ "$ver" =~ version[[:space:]]+v?([2-9]|[1-9][0-9]+)\. ]]; then
+      COMPOSE_CMD=(docker-compose)
+      return 0
+    fi
+  fi
+  return 1
+}
+
 if [ -n "${ARTEX_PG_DSN:-}" ] && command -v pg_dump >/dev/null 2>&1; then
   if ! pg_dump "$ARTEX_PG_DSN" | gzip > "$DB_OUT"; then
     rm -f "$DB_OUT"
     echo "native pg_dump failed" >&2
     exit 1
   fi
-elif command -v docker >/dev/null 2>&1; then
-  if ! docker compose exec -T postgres pg_dump -U "$PGUSER_NAME" "$PGDATABASE_NAME" | gzip > "$DB_OUT"; then
+elif detect_compose; then
+  if ! "${COMPOSE_CMD[@]}" exec -T postgres pg_dump -U "$PGUSER_NAME" "$PGDATABASE_NAME" | gzip > "$DB_OUT"; then
     rm -f "$DB_OUT"
     echo "pg_dump failed (is the stack running?)" >&2
     exit 1
   fi
 else
   rm -f "$DB_OUT"
-  echo "neither native pg_dump+ARTEX_PG_DSN nor docker compose is available" >&2
+  echo "neither native pg_dump+ARTEX_PG_DSN nor docker compose v2 is available" >&2
   exit 1
 fi
 gzip -t "$DB_OUT"

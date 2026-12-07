@@ -59,6 +59,8 @@ build:linux:
     - export ARTEX_BUILD_VERSION="binteca-${CI_COMMIT_SHORT_SHA}"
     - bash ./build.sh --target linux/amd64
     - cp -a skills dist/artex-linux-amd64/
+    - cp -a wordlists dist/artex-linux-amd64/
+    - rm -rf dist/artex-linux-amd64/wordlists/seclists dist/artex-linux-amd64/wordlists/upstream dist/artex-linux-amd64/wordlists/.cache
     - cp start.sh config.example.json LICENSE README.md dist/artex-linux-amd64/
     - tar -czf "dist/artex-${ARTEX_BUILD_VERSION}-linux-amd64.tar.gz" -C dist artex-linux-amd64
     - sha256sum dist/*.tar.gz > dist/SHA256SUMS

@@ -102,7 +102,16 @@ def main():
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
             base = "http://127.0.0.1:" + str(port)
-            env = {"PATH": os.environ["PATH"], "HOME": str(work), "ARTEX_PG_DSN": "postgresql:///artex_smoke?" + urllib.parse.urlencode({"host": str(pgsocket), "user": "artex_fixture", "sslmode": "disable"}), "ARTEX_JWT_KEY_DIR": str(work / "keys"), "ARTEX_SKILL_DIR": str(ROOT / "skills"), "ARTEX_UPDATE_CHECK": "0"}
+            env = {
+                "PATH": os.environ["PATH"],
+                "HOME": str(work),
+                "ARTEX_PG_DSN": "postgresql:///artex_smoke?" + urllib.parse.urlencode({"host": str(pgsocket), "user": "artex_fixture", "sslmode": "disable"}),
+                "ARTEX_JWT_KEY_DIR": str(work / "keys"),
+                "ARTEX_SKILL_DIR": str(ROOT / "skills"),
+                "ARTEX_UPDATE_CHECK": "0",
+                "ARTEX_ALLOW_UNISOLATED": "1",
+                "ARTEX_LLM_PRIVATE_ENDPOINTS": "127.0.0.1:3188,zeus.int:443",
+            }
             log = work / "artex.log"
             with log.open("wb") as output:
                 app = subprocess.Popen([str(ROOT / "dist/artex-linux-amd64/artex"), "-addr", "127.0.0.1:" + str(port), "-proxy", "", "-data", str(work / "data")], cwd=ROOT, env=env, stdout=output, stderr=output)
