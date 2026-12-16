@@ -36,6 +36,14 @@ type isolationProbeSpec struct {
 	UID       uint32 `json:"uid"`
 	GID       uint32 `json:"gid"`
 	ServerPID int    `json:"server_pid"`
+	// Seatbelt indicates macOS Seatbelt MAC isolation instead of UID/GID drop.
+	Seatbelt bool `json:"seatbelt,omitempty"`
+	// CanaryFile is an existing server-owned unreadable file that MUST fail with
+	// EPERM inside the sandbox so the self-test never passes vacuously.
+	CanaryFile string `json:"canary_file,omitempty"`
+	// SkillFiles are existing files under the skill directory that the sandbox
+	// MUST refuse to open for writing.
+	SkillFiles []string `json:"skill_files,omitempty"`
 	// Unreadable are files no agent process may open for reading.
 	Unreadable []string `json:"unreadable,omitempty"`
 	// Unwritable are directories no agent process may create an entry in.
@@ -67,12 +75,42 @@ func IsolationSelfTest(p ExecPrivilege, t IsolationTargets) error {
 		return errors.New("agent processes run with the server's identity: the privilege drop is off (the server is not root, or -exec-uid is negative)")
 	}
 	spec := isolationSpec(p, t)
+	if p.SeatbeltEnabled() {
+		spec.Seatbelt = true
+		if t.DataDir != "" {
+			for _, extra := range []string{filepath.Join(t.DataDir, "transcripts"), filepath.Join(t.DataDir, "noa")} {
+				if !slices.Contains(spec.Unreadable, extra) {
+					spec.Unreadable = append(spec.Unreadable, extra)
+				}
+			}
+		}
+		// Plant a short-lived canary file inside a read-denied directory so the
+		// probe always verifies active kernel MAC denial, even before jwt.key exists.
+		canaryDir := t.KeyDir
+		if canaryDir == "" {
+			canaryDir = filepath.Dir(p.SandboxProfile)
+		}
+		if f, err := os.CreateTemp(canaryDir, ".artex-isolation-canary-*"); err != nil {
+			return fmt.Errorf("create isolation canary in %s: %w", canaryDir, err)
+		} else {
+			canary := f.Name()
+			_ = f.Chmod(0o600)
+			_, _ = f.WriteString("artex-isolation-canary\n")
+			_ = f.Close()
+			defer os.Remove(canary)
+			spec.CanaryFile = canary
+			spec.Unreadable = append(spec.Unreadable, canary)
+		}
+		spec.SkillFiles = sampleSkillFiles(t.SkillDir, 10)
+	}
 	failures := fileToolIsolationFailures(spec.Unreadable)
 	if t.DSN != "" && len(spec.DB) == 0 {
 		failures = append(failures, "the database DSN names no host the self-test can check")
 	}
-	failures = append(failures, replaceableDirFailures(spec.Unwritable, p.UID, p.GID)...)
-	failures = append(failures, skillTreeFailures(t.SkillDir, p.UID, p.GID)...)
+	if !p.SeatbeltEnabled() {
+		failures = append(failures, replaceableDirFailures(spec.Unwritable, p.UID, p.GID)...)
+		failures = append(failures, skillTreeFailures(t.SkillDir, p.UID, p.GID)...)
+	}
 	rep, err := runIsolationProbe(spec)
 	if err != nil {
 		failures = append(failures, fmt.Sprintf("the probe did not run through the Bash shim: %v", err))
@@ -83,6 +121,29 @@ func IsolationSelfTest(p ExecPrivilege, t IsolationTargets) error {
 		return errors.New(strings.Join(failures, "; "))
 	}
 	return nil
+}
+
+func sampleSkillFiles(root string, limit int) []string {
+	if root == "" || limit <= 0 {
+		return nil
+	}
+	if _, err := os.Stat(root); err != nil {
+		return nil
+	}
+	var out []string
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if d.Type().IsRegular() {
+			out = append(out, p)
+			if len(out) >= limit {
+				return fs.SkipAll
+			}
+		}
+		return nil
+	})
+	return out
 }
 
 // LockDownKeyDir ensures keyDir exists with mode 0700 and tightens an existing
@@ -329,8 +390,23 @@ func secretOpenFailure(actor, path string) string {
 	return fmt.Sprintf("%s (mode=%s)", msg, info.Mode())
 }
 
-// fileToolIsolationFailures checks each secret through the file tool identity.
+// fileToolIsolationFailures checks each secret through the file tool identity
+// (Linux fsuid) or the Seatbelt-sandboxed file-tool helper (macOS).
 func fileToolIsolationFailures(secrets []string) []string {
+	if sb := agent.CurrentFileToolSandbox(); sb != nil {
+		var failures []string
+		for _, path := range secrets {
+			diag, err := sb.ProbeRead(path)
+			if err != nil {
+				failures = append(failures, fmt.Sprintf("the file tool sandbox cannot be applied: %v", err))
+				break
+			}
+			if diag != "" {
+				failures = append(failures, diag)
+			}
+		}
+		return failures
+	}
 	if !agent.FileToolIdentitySupported() {
 		return []string{"the agent's file tools run with the server's identity on this platform"}
 	}
@@ -403,14 +479,34 @@ func checkIsolationAsExecutor(spec isolationProbeSpec) []string {
 	var failures []string
 	fail := func(format string, args ...any) { failures = append(failures, fmt.Sprintf(format, args...)) }
 
-	if uid, euid := os.Getuid(), os.Geteuid(); uid != int(spec.UID) || euid != int(spec.UID) {
-		fail("Bash runs as uid %d (effective %d), not the executor uid %d", uid, euid, spec.UID)
-	}
-	if gid := os.Getgid(); gid != int(spec.GID) {
-		fail("Bash runs as gid %d, not the executor gid %d", gid, spec.GID)
-	}
-	if groups, err := os.Getgroups(); err != nil || len(groups) != 1 || groups[0] != int(spec.GID) {
-		fail("Bash has the supplementary groups %v, want only the executor gid %d", groups, spec.GID)
+	if spec.Seatbelt {
+		if spec.CanaryFile == "" {
+			fail("Seatbelt self-test missing mandatory canary file")
+		} else {
+			f, err := os.OpenFile(spec.CanaryFile, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+			if err == nil {
+				f.Close()
+				fail("Seatbelt sandbox is not enforced: Bash opened canary %s", spec.CanaryFile)
+			} else if !errors.Is(err, fs.ErrPermission) {
+				fail("Seatbelt canary check on %s returned unexpected error: %v", spec.CanaryFile, err)
+			}
+		}
+		for _, sf := range spec.SkillFiles {
+			if f, err := os.OpenFile(sf, os.O_WRONLY|os.O_APPEND|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0); err == nil {
+				f.Close()
+				fail("Bash can modify the skill file %s, bypassing skill approval", sf)
+			}
+		}
+	} else {
+		if uid, euid := os.Getuid(), os.Geteuid(); uid != int(spec.UID) || euid != int(spec.UID) {
+			fail("Bash runs as uid %d (effective %d), not the executor uid %d", uid, euid, spec.UID)
+		}
+		if gid := os.Getgid(); gid != int(spec.GID) {
+			fail("Bash runs as gid %d, not the executor gid %d", gid, spec.GID)
+		}
+		if groups, err := os.Getgroups(); err != nil || len(groups) != 1 || groups[0] != int(spec.GID) {
+			fail("Bash has the supplementary groups %v, want only the executor gid %d", groups, spec.GID)
+		}
 	}
 	for _, path := range spec.Unreadable {
 		if failure := secretOpenFailure("Bash", path); failure != "" {

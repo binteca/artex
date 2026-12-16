@@ -118,6 +118,11 @@ func openScanOutputInBase(base, dir, path string) (f *os.File, err error) {
 	if strings.TrimSpace(base) == "" {
 		return openScanOutput(dir, path)
 	}
+	if fileToolIdentity.Load() == nil {
+		if sb := CurrentFileToolSandbox(); sb != nil {
+			return sb.OpenScanOutput(base, dir, path)
+		}
+	}
 	// The open runs as the executor when the privilege drop is active
 	// (filetools_identity.go); the descriptor is then read by the server.
 	idErr := RunAsFileToolIdentity(func() {

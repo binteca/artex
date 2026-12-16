@@ -46,7 +46,7 @@ func prepareSharedBrowserProfileDir(root, scope string, priv ExecPrivilege) (str
 	}
 	defer unix.Close(rootFD)
 
-	if priv.Enabled {
+	if priv.UIDDropEnabled() {
 		// Keep root owned by root:root 0755 so the executor can traverse to its
 		// scope directory but cannot swap <scope> for a symlink.
 		if err := unix.Fchown(rootFD, 0, 0); err != nil {
@@ -66,7 +66,7 @@ func prepareSharedBrowserProfileDir(root, scope string, priv ExecPrivilege) (str
 	}
 	defer unix.Close(scopeFD)
 
-	if priv.Enabled {
+	if priv.UIDDropEnabled() {
 		// Fchown ONLY the verified scope directory descriptor; Chromium runs as
 		// the executor and creates all children under it with executor ownership.
 		if err := unix.Fchown(scopeFD, int(priv.UID), int(priv.GID)); err != nil {

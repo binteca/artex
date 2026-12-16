@@ -9,7 +9,7 @@
 ## Go-Live & Post-Release Milestones
 1. **Go-Live Acceptance (Completed 2026-12-02)**: Achieved `jcds standards` conformance (`0` FAIL, `0` WARN), verified Rule #37 desktop/mobile UI polish, live Zeus `POST /api/llm/test` + `POST /api/llm/models`, non-destructive native `scripts/backup.sh --with-data` drill, and cut over to `"released": true` on `lab01`.
 2. **Recurring `lab01` PostgreSQL + Data Backup Enrollment**: Extend `lab01`'s automated nightly backup + Cerebellum off-host vaulting to include the native PostgreSQL 15 `artex` database dump (`ancops-pgdata` cluster) and `/opt/artex/data` alongside `/etc/jcds/env/artex-prod.env`, followed by a scheduled cold-restore drill.
-3. **Dedicated Executor Isolation (Optional Hardening)**: Evaluate running `artex` with a dedicated unprivileged Linux executor UID (`-exec-uid <uid>`) via a reviewed systemd/helper posture so agent tool shells cannot inspect `prodsvc`-owned state, clearing the degraded-isolation UI banner.
+3. **Dedicated Executor Isolation (Completed 2026-12-16)**: Enabled fail-closed executor isolation on both Linux `lab01` (`lifecycle.supervisor.privileged_start: true`, `-exec-uid 10001 -exec-gid 10001`, `/run/artex-tmp`, `scram-sha-256` PostgreSQL auth for `artex`) and non-root macOS (`macOS Seatbelt MAC` for Bash/custom tools/MCP/shared browser + Seatbelt-sandboxed file-tool helper + Darwin `KERN_PROCARGS2` environment sealing), clearing the degraded-isolation UI banner with passing startup isolation self-tests.
 4. **Upstream Sync Discipline**: Periodically review and merge `upstream` (`BaaRai/ARTEX`) improvements while preserving Binteca's native `lab01` driver, Zeus gateway integration, `ARTEX_*` env scrubbing, and Rule #37/#68 compliance.
 
 ## Update Triggers

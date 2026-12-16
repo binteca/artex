@@ -76,7 +76,11 @@ type IsolationTargets struct {
 // is explicitly set.
 func EnforceIsolation(goos string, p ExecPrivilege, selfTest error, allowUnisolated bool) (IsolationStatus, error) {
 	if selfTest == nil {
-		log.Printf("[isolation] self-test passed: agent processes and file tools run as the executor and cannot reach the server's secrets")
+		if p.SeatbeltEnabled() {
+			log.Printf("[isolation] self-test passed: agent processes and file tools are confined by macOS Seatbelt MAC and cannot reach the server's secrets")
+		} else {
+			log.Printf("[isolation] self-test passed: agent processes and file tools run as the executor and cannot reach the server's secrets")
+		}
 		if allowUnisolated {
 			log.Printf("[isolation] %s=1 / -%s is set and not needed: the self-test passed", AllowUnisolatedEnv, DevNoIsolationFlag)
 		}
@@ -90,9 +94,10 @@ func EnforceIsolation(goos string, p ExecPrivilege, selfTest error, allowUnisola
 }
 
 // isolationRequired reports whether the host can isolate agents, so that a failed
-// self-test means broken isolation: Linux, with the privilege drop on (root).
+// self-test means broken isolation: Linux with privilege drop on, or macOS with
+// Seatbelt MAC isolation active.
 func isolationRequired(goos string, p ExecPrivilege) bool {
-	return goos == "linux" && p.Enabled
+	return (goos == "linux" && p.UIDDropEnabled()) || (goos == "darwin" && p.SeatbeltEnabled())
 }
 
 // degradedBanner is the warning a degraded start logs when ARTEX_ALLOW_UNISOLATED=1

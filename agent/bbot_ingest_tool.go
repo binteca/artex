@@ -60,6 +60,11 @@ func openBbotOutput(base, dir, p string) (f *os.File, err error) {
 	if strings.TrimSpace(base) == "" {
 		return nil, errors.New("no data directory for this run")
 	}
+	if fileToolIdentity.Load() == nil {
+		if sb := CurrentFileToolSandbox(); sb != nil {
+			return sb.OpenBbotOutput(base, dir, p)
+		}
+	}
 	// The open runs as the executor when the privilege drop is active
 	// (filetools_identity.go); the descriptor is then read by the server.
 	if idErr := RunAsFileToolIdentity(func() { f, err = openBbotOutputIn(base, dir, p) }); idErr != nil {

@@ -255,11 +255,27 @@ func run() int {
 	})
 
 	// Agent processes run as the executor identity, never as the server's root (see
-	// server/execpriv.go). An explicit option that cannot be applied stops the start.
+	// server/execpriv.go). On non-root macOS with default flags, macOS Seatbelt MAC
+	// isolation confines agent shells, custom tools, MCP servers, and file tools.
+	// An explicit option that cannot be applied stops the start.
 	priv, err := server.ResolveExecPrivilege(*execUID, *execGID, flagWasSet("exec-uid") || flagWasSet("exec-gid"))
 	if err != nil {
 		slog.Error("[config] resolve exec privilege failed", "err", err)
 		return 1
+	}
+	var seatbeltErr error
+	if !priv.Enabled && *execUID >= 0 && !flagWasSet("exec-uid") && !flagWasSet("exec-gid") && server.SeatbeltSupported() {
+		sbPriv, cleanup, sbErr := server.PrepareSeatbeltIsolation(server.IsolationTargets{
+			DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn,
+		})
+		if cleanup != nil {
+			defer cleanup()
+		}
+		if sbErr != nil {
+			seatbeltErr = sbErr
+		} else {
+			priv = sbPriv
+		}
 	}
 	if err := server.PrepareExecPrivilege(&priv, *dataDir, config.KeyDir(), config.Path()); err != nil {
 		slog.Error("[config] prepare exec privilege failed", "err", err)
@@ -280,6 +296,9 @@ func run() int {
 	selfTest := server.IsolationSelfTest(priv, server.IsolationTargets{
 		DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn,
 	})
+	if seatbeltErr != nil {
+		selfTest = errors.Join(seatbeltErr, selfTest)
+	}
 	if keyLockErr != nil {
 		selfTest = errors.Join(keyLockErr, selfTest)
 	}

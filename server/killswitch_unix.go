@@ -197,7 +197,7 @@ func selectTaskProcs(procs []procEntry, self, selfPGID int, taskDir string, priv
 			if own == "" {
 				own = taskOf(ch)
 			}
-			if own == taskID && !ch.isZombie() && (!priv.Enabled || ch.hasUID(int(priv.UID))) {
+			if own == taskID && !ch.isZombie() && (!priv.UIDDropEnabled() || ch.hasUID(int(priv.UID))) {
 				selected[ch.pid] = true
 				pids = append(pids, ch.pid)
 			}

@@ -76,6 +76,21 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 		err     error
 		capture bool
 	)
+	// On macOS with Seatbelt isolation active (and no Linux fsuid identity set),
+	// execute the confined file tool inside the kernel-sandboxed helper process
+	// so both os.Root path confinement and XNU Seatbelt MAC enforce isolation.
+	if fileToolIdentity.Load() == nil {
+		if sb := CurrentFileToolSandbox(); sb != nil {
+			res, capture, err = sb.RunConfined(t.Name(), t.base, dir, in, actool.MaxOutput(tc))
+			if err != nil {
+				return actool.Errorf(fmt.Sprintf("Error: %s cannot run: %v", t.Name(), err)), nil
+			}
+			if capture {
+				res = actool.Text(actool.Capture(tc, res.Flatten()))
+			}
+			return res, nil
+		}
+	}
 	// Every file system access of the call, from opening the working directory on,
 	// runs as the executor when the privilege drop is active (filetools_identity.go).
 	idErr := RunAsFileToolIdentity(func() {

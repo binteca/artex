@@ -23,10 +23,12 @@ import (
 // Environment names the shims read. They carry no secret: the executor id, the real
 // bash path and the executor's home directory.
 const (
-	envExecBash = "ARTEX_EXEC_BASH"
-	envExecUID  = "ARTEX_EXEC_UID"
-	envExecGID  = "ARTEX_EXEC_GID"
-	envExecHome = "ARTEX_EXEC_HOME"
+	envExecBash           = "ARTEX_EXEC_BASH"
+	envExecUID            = "ARTEX_EXEC_UID"
+	envExecGID            = "ARTEX_EXEC_GID"
+	envExecHome           = "ARTEX_EXEC_HOME"
+	envExecSandboxProfile = "ARTEX_EXEC_SANDBOX_PROFILE"
+	envExecShimDir        = "ARTEX_EXEC_SHIM_DIR"
 )
 
 // execHomeDir is the executor's home under the data directory. The server's HOME
@@ -45,6 +47,19 @@ func applyExecCredential(c *exec.Cmd, p ExecPrivilege) {
 	if !p.Enabled {
 		return
 	}
+	if p.SeatbeltEnabled() {
+		if c.Env == nil {
+			c.Env = os.Environ()
+		}
+		if shimDir := os.Getenv(envExecShimDir); shimDir != "" {
+			c.Env = stripDirFromEnvPATH(c.Env, shimDir)
+		}
+		if home := execHomeEnv(); home != nil {
+			c.Env = append(c.Env, home...)
+		}
+		wrapCmdWithSeatbelt(c, p.SandboxProfile)
+		return
+	}
 	if c.SysProcAttr == nil {
 		c.SysProcAttr = &syscall.SysProcAttr{}
 	}
@@ -55,6 +70,40 @@ func applyExecCredential(c *exec.Cmd, p ExecPrivilege) {
 		}
 		c.Env = append(c.Env, home...) // later entries win in exec.Cmd
 	}
+}
+
+// stripDirFromEnvPATH removes dir from any PATH= entry in env so children that
+// are already inside a Seatbelt sandbox resolve real /bin/bash directly.
+func stripDirFromEnvPATH(env []string, dir string) []string {
+	if dir == "" {
+		return env
+	}
+	cleanDir := filepath.Clean(dir)
+	out := make([]string, len(env))
+	for i, kv := range env {
+		if val, ok := strings.CutPrefix(kv, "PATH="); ok {
+			out[i] = "PATH=" + stripDirFromPATHValue(val, cleanDir)
+		} else {
+			out[i] = kv
+		}
+	}
+	return out
+}
+
+func stripDirFromPATHValue(pathVal, dir string) string {
+	if dir == "" {
+		return pathVal
+	}
+	cleanDir := filepath.Clean(dir)
+	parts := filepath.SplitList(pathVal)
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if filepath.Clean(p) == cleanDir {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	return strings.Join(kept, string(os.PathListSeparator))
 }
 
 // execHomeEnv returns HOME and XDG_CACHE_HOME for an executor process, or nil when
@@ -245,6 +294,9 @@ func prepareExecScript(p ExecPrivilege, path string) error {
 	if !p.Enabled {
 		return nil
 	}
+	if p.SeatbeltEnabled() {
+		return os.Chmod(path, 0o600)
+	}
 	if err := os.Chown(path, -1, int(p.GID)); err != nil {
 		return err
 	}
@@ -274,10 +326,10 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 	// including a non-root local start with the executor drop disabled. Only a
 	// root server can also force root ownership; otherwise owner-only 0600 is
 	// the best this process can do.
-	if err := restrictConfigFile(configPath, p.Enabled); err != nil {
+	if err := restrictConfigFile(configPath, p.UIDDropEnabled()); err != nil {
 		return err
 	}
-	if !p.Enabled {
+	if !p.UIDDropEnabled() {
 		return nil
 	}
 	gid := int(p.GID)
@@ -449,7 +501,7 @@ func shareSpillFiles(dir string, gid int) error {
 // shareRestoredSpillDir puts the ownership back on a spill directory that was
 // restored from an archive: the package keeps neither owners nor directory modes.
 func shareRestoredSpillDir(p ExecPrivilege, dir string) error {
-	if !p.Enabled {
+	if !p.UIDDropEnabled() {
 		return nil
 	}
 	gid := int(p.GID)
@@ -587,7 +639,7 @@ func shareRunDir(leaf string, gid int) error {
 // shareRestoredTaskDir puts the run-directory layout back on a task directory that
 // was restored from an archive: the package keeps neither owners nor directory modes.
 func shareRestoredTaskDir(p ExecPrivilege, taskDir string) error {
-	if !p.Enabled {
+	if !p.UIDDropEnabled() {
 		return nil
 	}
 	return shareTaskDir(taskDir, int(p.GID))
@@ -699,33 +751,52 @@ func InstallBashShim(p ExecPrivilege) error {
 	if self, err = filepath.EvalSymlinks(self); err != nil {
 		return fmt.Errorf("resolve the server binary: %w", err)
 	}
-	dir, err := os.MkdirTemp("", "artex-exec-")
-	if err != nil {
-		return fmt.Errorf("create the shim directory: %w", err)
+	var dir string
+	if p.SeatbeltEnabled() {
+		dir = os.Getenv(envExecShimDir)
 	}
-	// Root-owned and traversable: the executor can run the shim, cannot change it.
+	if dir == "" {
+		var err error
+		dir, err = os.MkdirTemp("", "artex-exec-")
+		if err != nil {
+			return fmt.Errorf("create the shim directory: %w", err)
+		}
+	}
+	// Root-owned (or Seatbelt write-denied) and traversable: the executor can run the shim, cannot change it.
 	if err := os.Chmod(dir, 0o755); err != nil {
 		return err
 	}
-	if err := os.Symlink(self, filepath.Join(dir, "bash")); err != nil {
+	shimPath := filepath.Join(dir, "bash")
+	_ = os.Remove(shimPath)
+	if err := os.Symlink(self, shimPath); err != nil {
 		return fmt.Errorf("create the bash shim: %w", err)
 	}
 	if err := os.Setenv(envExecBash, realBash); err != nil {
 		return err
 	}
-	if err := os.Setenv(envExecUID, execIDString(p.UID)); err != nil {
+	if err := os.Setenv(envExecShimDir, dir); err != nil {
 		return err
 	}
-	if err := os.Setenv(envExecGID, execIDString(p.GID)); err != nil {
-		return err
+	if p.SeatbeltEnabled() {
+		if err := os.Setenv(envExecSandboxProfile, p.SandboxProfile); err != nil {
+			return err
+		}
+	} else {
+		if err := os.Setenv(envExecUID, execIDString(p.UID)); err != nil {
+			return err
+		}
+		if err := os.Setenv(envExecGID, execIDString(p.GID)); err != nil {
+			return err
+		}
 	}
 	return os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // RunExecShimIfRequested makes the process a privilege-drop shim when it was started
-// as one: as bash through the PATH shim, or as artex __artex-exec-drop for an MCP
-// stdio command; or the isolation self-test probe (isolation_unix.go). It exits or
-// execs the target; it returns only for an ordinary start.
+// as one: as bash through the PATH shim, as artex __artex-exec-drop or
+// __artex-exec-sandbox for an MCP stdio command, as __artex-file-helper for the
+// macOS Seatbelt file-tool helper, or as the isolation self-test probe. It exits
+// or execs the target; it returns only for an ordinary start.
 func RunExecShimIfRequested(argv []string) {
 	if len(argv) == 0 {
 		return
@@ -736,12 +807,26 @@ func RunExecShimIfRequested(argv []string) {
 	if len(argv) >= 2 && argv[1] == execDropArg {
 		runDropShim(argv[2:])
 	}
+	if len(argv) >= 2 && argv[1] == execSandboxArg {
+		runSandboxShim(argv[2:])
+	}
+	if len(argv) >= 2 && argv[1] == agent.FileToolSandboxArg {
+		agent.RunFileToolSandboxHelperMain()
+	}
 	if len(argv) >= 2 && argv[1] == isolationProbeArg {
 		runIsolationProbeMain()
 	}
 }
 
 func runBashShim(argv []string) {
+	if profile := os.Getenv(envExecSandboxProfile); profile != "" {
+		realBash := os.Getenv(envExecBash)
+		shimDir := os.Getenv(envExecShimDir)
+		if err := enterSeatbeltEnv(shimDir); err != nil {
+			shimFail(err)
+		}
+		execInSeatbelt(profile, realBash, argv)
+	}
 	// PR_SET_NO_NEW_PRIVS is per thread, so the thread that sets it must be the one
 	// that execs. The lock is never released: the process is replaced by exec.
 	runtime.LockOSThread()
@@ -753,6 +838,56 @@ func runBashShim(argv []string) {
 		shimFail(err)
 	}
 	shimExec(os.Getenv(envExecBash), argv)
+}
+
+func enterSeatbeltEnv(shimDir string) error {
+	if err := sealExecutorEnv(); err != nil {
+		return err
+	}
+	// Remove shim-only variables and strip the shim directory from PATH so nested
+	// bash shells inside the irreversible Seatbelt sandbox exec /bin/bash directly.
+	_ = os.Unsetenv(envExecBash)
+	_ = os.Unsetenv(envExecUID)
+	_ = os.Unsetenv(envExecGID)
+	_ = os.Unsetenv(envExecSandboxProfile)
+	_ = os.Unsetenv(envExecShimDir)
+	if shimDir != "" {
+		if err := os.Setenv("PATH", stripDirFromPATHValue(os.Getenv("PATH"), shimDir)); err != nil {
+			return err
+		}
+	}
+	for _, kv := range execHomeEnv() {
+		k, v, _ := strings.Cut(kv, "=")
+		if err := os.Setenv(k, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// runSandboxShim handles: <profile-path> -- <command> <args...>.
+func runSandboxShim(args []string) {
+	if len(args) < 3 || args[1] != "--" {
+		shimFail(errors.New("sandbox shim needs <profile-path> -- <command> [args]"))
+	}
+	profile := args[0]
+	command := args[2]
+	shimDir := os.Getenv(envExecShimDir)
+	if shimDir != "" {
+		_ = os.Setenv("PATH", stripDirFromPATHValue(os.Getenv("PATH"), shimDir))
+	}
+	target := command
+	if !strings.Contains(command, "/") {
+		resolved, err := exec.LookPath(command)
+		if err != nil {
+			shimFail(fmt.Errorf("command %q: %w", command, err))
+		}
+		target = resolved
+	}
+	if err := enterSeatbeltEnv(shimDir); err != nil {
+		shimFail(err)
+	}
+	execInSeatbelt(profile, target, args[2:])
 }
 
 // enterExecutor drops to uid and gid. When this call performs the switch (not in a

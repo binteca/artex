@@ -31,6 +31,10 @@ const (
 // artex __artex-exec-drop <uid> <gid> -- <command> <args...>.
 const execDropArg = "__artex-exec-drop"
 
+// execSandboxArg is the argv marker of the macOS Seatbelt MCP shim:
+// artex __artex-exec-sandbox <profile-path> -- <command> <args...>.
+const execSandboxArg = "__artex-exec-sandbox"
+
 // ExecPrivilege is the identity agent processes run under. The zero value is
 // disabled: children keep the server's identity, which is the state before this
 // change and is logged as such.
@@ -38,10 +42,24 @@ type ExecPrivilege struct {
 	Enabled bool
 	UID     uint32
 	GID     uint32
+	// SandboxProfile is the macOS Seatbelt (.sb) profile enforced by the XNU
+	// kernel on agent processes when running non-root on darwin. Empty when
+	// Linux root uid/gid privilege drop is used.
+	SandboxProfile string
 	// ScriptDir is where custom-tool scripts are written for the executor to run.
-	// PrepareExecPrivilege creates it and sets it: root-owned, outside the workspace
-	// tree the executor can write.
+	// PrepareExecPrivilege (or PrepareSeatbeltIsolation) creates it and sets it
+	// outside the workspace tree the executor can write.
 	ScriptDir string
+}
+
+// SeatbeltEnabled reports whether macOS Seatbelt MAC isolation is active.
+func (p ExecPrivilege) SeatbeltEnabled() bool {
+	return p.Enabled && p.SandboxProfile != ""
+}
+
+// UIDDropEnabled reports whether Unix root-to-executor UID/GID privilege drop is active.
+func (p ExecPrivilege) UIDDropEnabled() bool {
+	return p.Enabled && p.SandboxProfile == ""
 }
 
 // ResolveExecPrivilege turns the -exec-uid and -exec-gid options into an
@@ -126,6 +144,10 @@ func execDropCommand(p ExecPrivilege, command string, args []string) (string, []
 	self, err := os.Executable()
 	if err != nil {
 		return "", nil, fmt.Errorf("locate the server binary for the privilege drop: %w", err)
+	}
+	if p.SeatbeltEnabled() {
+		out := []string{execSandboxArg, p.SandboxProfile, "--", command}
+		return self, append(out, args...), nil
 	}
 	out := []string{execDropArg, execIDString(p.UID), execIDString(p.GID), "--", command}
 	return self, append(out, args...), nil

@@ -97,8 +97,6 @@ configure_stage_defaults() {
   export ARTEX_BIND_ADDR="${ARTEX_BIND_ADDR:-127.0.0.1}"
   export ARTEX_PROXY_ADDR="${ARTEX_PROXY_ADDR:-127.0.0.1:8788}"
   export ARTEX_TRUSTED_PROXIES="${ARTEX_TRUSTED_PROXIES:-127.0.0.1/32}"
-  export ARTEX_EXEC_UID="${ARTEX_EXEC_UID:--1}"
-  export ARTEX_ALLOW_UNISOLATED="${ARTEX_ALLOW_UNISOLATED:-1}"
   export ARTEX_ZEUS_BASE_URL="${ARTEX_ZEUS_BASE_URL:-http://127.0.0.1:3188/v1}"
   export ARTEX_ZEUS_PROFILE="${ARTEX_ZEUS_PROFILE:-artex-pentest}"
   export ARTEX_LLM_PROVIDER="${ARTEX_LLM_PROVIDER:-zeus}"
@@ -112,6 +110,8 @@ configure_stage_defaults() {
       echo "ERROR: ARTEX_BIND_ADDR must be 127.0.0.1 in prod (Rule #5); got '${ARTEX_BIND_ADDR}'." >&2
       exit 1
     fi
+    export ARTEX_EXEC_UID="${ARTEX_EXEC_UID:-10001}"
+    export ARTEX_EXEC_GID="${ARTEX_EXEC_GID:-10001}"
     export ARTEX_DATA_DIR="${ARTEX_DATA_DIR:-/opt/artex/data}"
     export ARTEX_SKILL_DIR="${ARTEX_SKILL_DIR:-/opt/artex/skills}"
     export ARTEX_JWT_KEY_DIR="${ARTEX_JWT_KEY_DIR:-/opt/artex/keys}"
@@ -124,6 +124,112 @@ configure_stage_defaults() {
   mkdir -p "$ARTEX_DATA_DIR" "$ARTEX_SKILL_DIR"
   mkdir -p -m 0700 "$ARTEX_JWT_KEY_DIR"
   chmod 0700 "$ARTEX_JWT_KEY_DIR" 2>/dev/null || true
+}
+
+# prepare_root_isolation_state prepares root-only private directories and a
+# dedicated sticky TMPDIR when artex.service starts as root (privileged_start).
+# Every open uses O_NOFOLLOW + fstat + fchown/fchmod (never following symlinks
+# or touching multi-link files) so a deploy-time chown-project never leaves
+# server-private state owned by prodsvc.
+prepare_root_isolation_state() {
+  [ "$(id -u)" = "0" ] || return 0
+  local tmp_dir="${ARTEX_TMPDIR:-/run/artex-tmp}"
+  if [ -L "$tmp_dir" ]; then
+    echo "ERROR: refusing symlink ARTEX_TMPDIR=$tmp_dir" >&2
+    exit 1
+  fi
+  mkdir -p "$tmp_dir"
+  chown 0:0 "$tmp_dir"
+  chmod 1777 "$tmp_dir"
+  export TMPDIR="$tmp_dir"
+
+  python3 -I -S -B - "$ARTEX_JWT_KEY_DIR" "$ARTEX_DATA_DIR" <<'PY'
+import errno, os, stat, sys
+
+key_dir, data_dir = sys.argv[1], sys.argv[2]
+
+def open_real_dir(path, create_mode=None):
+    if create_mode is not None:
+        try:
+            os.mkdir(path, create_mode)
+        except FileExistsError:
+            pass
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            return None
+        raise
+    st = os.fstat(fd)
+    if not stat.S_ISDIR(st.st_mode):
+        os.close(fd)
+        raise RuntimeError(f"{path} is not a directory")
+    return fd
+
+def secure_dir_fd(fd, dir_mode, file_mode, recursive, only_names=None):
+    os.fchown(fd, 0, 0)
+    os.fchmod(fd, dir_mode)
+    for name in os.listdir(fd):
+        if only_names is not None and name not in only_names:
+            continue
+        try:
+            cfd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ELOOP):
+                continue
+            raise
+        try:
+            st = os.fstat(cfd)
+            if stat.S_ISDIR(st.st_mode):
+                if recursive:
+                    secure_dir_fd(cfd, dir_mode, file_mode, True)
+            elif stat.S_ISREG(st.st_mode):
+                if st.st_nlink != 1:
+                    raise RuntimeError(f"refusing hard-linked private file: {name}")
+                os.fchown(cfd, 0, 0)
+                os.fchmod(cfd, file_mode)
+        finally:
+            os.close(cfd)
+
+# Keys directory (0700) and key files (0600)
+kfd = open_real_dir(key_dir, 0o700)
+if kfd is not None:
+    try:
+        secure_dir_fd(kfd, 0o700, 0o600, False, {"jwt.key", "secret.key"})
+    finally:
+        os.close(kfd)
+
+# Private data subtrees checked by LockDownPrivateDataDirs / traffic.LockDownIndex
+for sub in ("noa", "transcripts"):
+    p = os.path.join(data_dir, sub)
+    dfd = open_real_dir(p)
+    if dfd is not None:
+        try:
+            secure_dir_fd(dfd, 0o700, 0o600, True)
+        finally:
+            os.close(dfd)
+
+traffic_dir = os.path.join(data_dir, "traffic")
+if os.path.isdir(traffic_dir) and not os.path.islink(traffic_dir):
+    idx_fd = open_real_dir(os.path.join(traffic_dir, "_index"))
+    if idx_fd is not None:
+        try:
+            secure_dir_fd(idx_fd, 0o700, 0o600, False, {"index.sqlite", "index.sqlite-wal", "index.sqlite-shm", "index.sqlite-journal"})
+        finally:
+            os.close(idx_fd)
+    blobs_fd = open_real_dir(os.path.join(traffic_dir, "_blobs"))
+    if blobs_fd is not None:
+        try:
+            secure_dir_fd(blobs_fd, 0o700, 0o600, True)
+        finally:
+            os.close(blobs_fd)
+    ca_fd = open_real_dir(os.path.join(traffic_dir, "_ca"))
+    if ca_fd is not None:
+        try:
+            secure_dir_fd(ca_fd, 0o755, 0o600, False, {"mitmproxy-ca.pem"})
+        finally:
+            os.close(ca_fd)
+PY
 }
 
 require_staged_binary() {
@@ -178,12 +284,19 @@ run_dev() {
   configure_stage_defaults dev "$port"
   stop_native dev "$port"
   require_staged_binary
+  local -a extra_args=()
+  if [ -n "${ARTEX_EXEC_UID:-}" ]; then
+    extra_args+=(-exec-uid "${ARTEX_EXEC_UID}")
+  fi
+  if [ -n "${ARTEX_EXEC_GID:-}" ]; then
+    extra_args+=(-exec-gid "${ARTEX_EXEC_GID}")
+  fi
   echo "==> ${PROJECT_KEY} dev on http://${ARTEX_BIND_ADDR}:${PORT}"
   nohup "$BIN" \
     -addr "${ARTEX_BIND_ADDR}:${PORT}" \
     -proxy "${ARTEX_PROXY_ADDR}" \
     -data "${ARTEX_DATA_DIR}" \
-    -exec-uid "${ARTEX_EXEC_UID}" >> "$LOG_FILE" 2>&1 &
+    "${extra_args[@]}" >> "$LOG_FILE" 2>&1 &
   local pid=$!
   printf '%s\n' "$pid" > "$PID_FILE"
   for _ in $(seq 1 30); do
@@ -204,13 +317,15 @@ run_prod() {
   load_stage_env prod
   configure_stage_defaults prod "$port"
   require_staged_binary
+  prepare_root_isolation_state
   printf '%s\n' "$$" > "$PID_FILE"
-  echo "==> ${PROJECT_KEY} prod (native) on http://${ARTEX_BIND_ADDR}:${PORT} (proxy=${ARTEX_PROXY_ADDR:-disabled})"
+  echo "==> ${PROJECT_KEY} prod (native) on http://${ARTEX_BIND_ADDR}:${PORT} (proxy=${ARTEX_PROXY_ADDR:-disabled}, exec=${ARTEX_EXEC_UID}:${ARTEX_EXEC_GID})"
   exec "$BIN" \
     -addr "${ARTEX_BIND_ADDR}:${PORT}" \
     -proxy "${ARTEX_PROXY_ADDR}" \
     -data "${ARTEX_DATA_DIR}" \
-    -exec-uid "${ARTEX_EXEC_UID}"
+    -exec-uid "${ARTEX_EXEC_UID}" \
+    -exec-gid "${ARTEX_EXEC_GID}"
 }
 
 CMD="${1:-}"

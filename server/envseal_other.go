@@ -1,9 +1,9 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package server
 
-// reexecSealed is not available off Linux: only Linux has the /proc environment this
-// protects, and the handoff depends on an exec that keeps the process in place.
+// reexecSealed is not available on this platform: the handoff depends on an
+// in-place Unix exec that replaces the kernel environment block.
 func reexecSealed(env []string, payload []byte) error {
 	return errSealUnsupported
 }

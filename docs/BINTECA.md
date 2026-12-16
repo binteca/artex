@@ -24,10 +24,19 @@ SSL-only on port 443, never gated per Rule #68, signed by `Binteca Internal Root
   `amd64` binary onto `lab01` via `jcds remote prepare-release lab01 artex --stage-file <artex> artex.next --sha256 <sha256>`
   and `--activate-file artex.next artex`, then deploy through JCDS:
   `./jcds remote deploy lab01 ~/Projects/Binteca/Security/artex prod --latest`.
-- **Loopback isolation (Rule #5):** `start.sh prod` binds the HTTP API strictly
-  to `127.0.0.1:3203`, runs the server-side MITM traffic proxy on
-  `127.0.0.1:8788`, trusts local Apache `X-Forwarded-*` from `127.0.0.1/32`,
-  and passes `-exec-uid -1` for non-root systemd supervision (`User=prodsvc`).
+- **Loopback & executor isolation (Rule #5):** `start.sh prod` binds the HTTP API
+  strictly to `127.0.0.1:3203`, runs the server-side MITM traffic proxy on
+  `127.0.0.1:8788`, trusts local Apache `X-Forwarded-*` from `127.0.0.1/32`, and
+  starts via `lifecycle.supervisor.privileged_start: true` so `artex` runs with
+  kernel executor isolation (`-exec-uid 10001 -exec-gid 10001`, fail-closed
+  without `ARTEX_ALLOW_UNISOLATED`, dedicated sticky `TMPDIR=/run/artex-tmp`,
+  and `scram-sha-256` PostgreSQL authentication for `artex`). Agent shells,
+  custom tools, MCP stdio servers, and file tools (`setfsuid`/`setfsgid` +
+  `os.Root`) run as `10001:10001` and cannot read `/opt/artex/keys`, config,
+  private traffic/transcript stores, or open a passwordless DB session. On
+  non-root macOS hosts, `artex` automatically enforces macOS Seatbelt MAC
+  isolation (including a Seatbelt-sandboxed file-tool helper and `KERN_PROCARGS2`
+  environment sealing).
 - **Persistent state & secrets (Rule #31):** runtime environment is delivered to
   `/etc/jcds/env/artex-prod.env` from the `artex:prod` JCDS secret-store bucket.
   Persistent data lives in `/opt/artex/data`, skills in `/opt/artex/skills`,
