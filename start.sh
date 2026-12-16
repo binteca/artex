@@ -267,8 +267,8 @@ if kfd is not None:
     finally:
         os.close(kfd)
 
-# Private data subtrees checked by LockDownPrivateDataDirs / traffic.LockDownIndex
-for sub in ("noa", "transcripts"):
+# Private data subtrees checked by LockDownPrivateDataDirs / execPermissionCache / traffic.LockDownIndex
+for sub in ("noa", "transcripts", ".exec-permissions-v1"):
     p = os.path.join(data_dir, sub)
     dfd = open_real_dir(p)
     if dfd is not None:
