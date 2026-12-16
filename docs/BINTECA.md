@@ -29,14 +29,16 @@ SSL-only on port 443, never gated per Rule #68, signed by `Binteca Internal Root
   `127.0.0.1:8788`, trusts local Apache `X-Forwarded-*` from `127.0.0.1/32`, and
   starts via `lifecycle.supervisor.privileged_start: true` so `artex` runs with
   kernel executor isolation (`-exec-uid 10001 -exec-gid 10001`, fail-closed
-  without `ARTEX_ALLOW_UNISOLATED`, dedicated sticky `TMPDIR=/run/artex-tmp`,
-  and `scram-sha-256` PostgreSQL authentication for `artex`). Agent shells,
-  custom tools, MCP stdio servers, and file tools (`setfsuid`/`setfsgid` +
-  `os.Root`) run as `10001:10001` and cannot read `/opt/artex/keys`, config,
-  private traffic/transcript stores, or open a passwordless DB session. On
-  non-root macOS hosts, `artex` automatically enforces macOS Seatbelt MAC
-  isolation (including a Seatbelt-sandboxed file-tool helper and `KERN_PROCARGS2`
-  environment sealing).
+  without `ARTEX_ALLOW_UNISOLATED`, dedicated sticky `TMPDIR=/var/tmp/artex-tmp`,
+  executor-traversable `/var/lib/artex` bind-mounting `/opt/artex/{data,skills}`
+  so `/opt` stays `2750 jcds:jcds`, and `scram-sha-256` PostgreSQL
+  authentication for `artex`). Agent shells, custom tools, MCP stdio servers,
+  and file tools (`setfsuid`/`setfsgid` + `os.Root`) run as `10001:10001` and
+  cannot read `/opt/artex/keys`, config, private traffic/transcript stores,
+  other `/opt/*` services, or open a passwordless DB session. On non-root macOS
+  hosts, `artex` automatically enforces macOS Seatbelt MAC isolation (including
+  a Seatbelt-sandboxed file-tool helper and `KERN_PROCARGS2` environment
+  sealing).
 - **Persistent state & secrets (Rule #31):** runtime environment is delivered to
   `/etc/jcds/env/artex-prod.env` from the `artex:prod` JCDS secret-store bucket.
   Persistent data lives in `/opt/artex/data`, skills in `/opt/artex/skills`,

@@ -126,14 +126,18 @@ configure_stage_defaults() {
   chmod 0700 "$ARTEX_JWT_KEY_DIR" 2>/dev/null || true
 }
 
-# prepare_root_isolation_state prepares root-only private directories and a
-# dedicated sticky TMPDIR when artex.service starts as root (privileged_start).
-# Every open uses O_NOFOLLOW + fstat + fchown/fchmod (never following symlinks
-# or touching multi-link files) so a deploy-time chown-project never leaves
-# server-private state owned by prodsvc.
+# prepare_root_isolation_state prepares root-only private directories, an
+# executor-traversable runtime root (/var/lib/artex), and a dedicated sticky
+# TMPDIR (/var/tmp/artex-tmp) when artex.service starts as root
+# (privileged_start). Keeping /opt untouched (2750 jcds:jcds) prevents the
+# unprivileged executor (uid 10001) from traversing /opt or seeing sibling
+# estate services, while bind-mounting /opt/artex/{data,skills,wordlists} into
+# /var/lib/artex keeps all persistent state under /opt/artex in place.
+# Every ownership/mode change uses O_NOFOLLOW + fstat + fchown/fchmod (never
+# following symlinks or touching multi-link files).
 prepare_root_isolation_state() {
   [ "$(id -u)" = "0" ] || return 0
-  local tmp_dir="${ARTEX_TMPDIR:-/run/artex-tmp}"
+  local tmp_dir="${ARTEX_TMPDIR:-/var/tmp/artex-tmp}"
   if [ -L "$tmp_dir" ]; then
     echo "ERROR: refusing symlink ARTEX_TMPDIR=$tmp_dir" >&2
     exit 1
@@ -142,6 +146,54 @@ prepare_root_isolation_state() {
   chown 0:0 "$tmp_dir"
   chmod 1777 "$tmp_dir"
   export TMPDIR="$tmp_dir"
+
+  local runtime_root="${ARTEX_RUNTIME_ROOT:-/var/lib/artex}"
+  if [ -L "$runtime_root" ]; then
+    echo "ERROR: refusing symlink ARTEX_RUNTIME_ROOT=$runtime_root" >&2
+    exit 1
+  fi
+  mkdir -p "$runtime_root" "$runtime_root/data" "$runtime_root/skills"
+  chown 0:0 "$runtime_root" "$runtime_root/data" "$runtime_root/skills"
+  chmod 0755 "$runtime_root" "$runtime_root/data" "$runtime_root/skills"
+
+  # Sync the verified binary into /var/lib/artex/artex (root:root 0755) so the
+  # unprivileged executor (uid 10001) can execute the bash/MCP shims and
+  # startup isolation probe without needing traverse rights on /opt.
+  local exec_bin="$runtime_root/${PROJECT_KEY}"
+  if [ -L "$exec_bin" ]; then
+    echo "ERROR: refusing symlink $exec_bin" >&2
+    exit 1
+  fi
+  if [ ! -x "$exec_bin" ] || ! cmp -s "$BIN" "$exec_bin"; then
+    install -o root -g root -m 0755 "$BIN" "${exec_bin}.tmp.$$"
+    mv -f "${exec_bin}.tmp.$$" "$exec_bin"
+  fi
+  RUN_BIN="$exec_bin"
+
+  # Bind-mount persistent data/skills (and optional wordlists) from /opt/artex
+  # into /var/lib/artex so /opt remains 2750 jcds:jcds while persistent files
+  # stay in /opt/artex/{data,skills}.
+  if [ "$ARTEX_DATA_DIR" != "$runtime_root/data" ]; then
+    if ! mountpoint -q "$runtime_root/data"; then
+      mount --bind "$ARTEX_DATA_DIR" "$runtime_root/data"
+    fi
+    export ARTEX_DATA_DIR="$runtime_root/data"
+  fi
+  if [ "$ARTEX_SKILL_DIR" != "$runtime_root/skills" ]; then
+    if ! mountpoint -q "$runtime_root/skills"; then
+      mount --bind "$ARTEX_SKILL_DIR" "$runtime_root/skills"
+    fi
+    export ARTEX_SKILL_DIR="$runtime_root/skills"
+  fi
+  if [ -d "$SCRIPT_DIR/wordlists" ] && [ ! -L "$SCRIPT_DIR/wordlists" ]; then
+    mkdir -p "$runtime_root/wordlists"
+    chown 0:0 "$runtime_root/wordlists"
+    chmod 0755 "$runtime_root/wordlists"
+    if ! mountpoint -q "$runtime_root/wordlists"; then
+      mount --bind "$SCRIPT_DIR/wordlists" "$runtime_root/wordlists"
+      mount -o remount,bind,ro "$runtime_root/wordlists" 2>/dev/null || true
+    fi
+  fi
 
   python3 -I -S -B - "$ARTEX_JWT_KEY_DIR" "$ARTEX_DATA_DIR" <<'PY'
 import errno, os, stat, sys
@@ -191,6 +243,15 @@ def secure_dir_fd(fd, dir_mode, file_mode, recursive, only_names=None):
         finally:
             os.close(cfd)
 
+# Top-level data directory owned by root:root 0755 so permission migration cache works.
+top_fd = open_real_dir(data_dir, 0o755)
+if top_fd is not None:
+    try:
+        os.fchown(top_fd, 0, 0)
+        os.fchmod(top_fd, 0o755)
+    finally:
+        os.close(top_fd)
+
 # Keys directory (0700) and key files (0600)
 kfd = open_real_dir(key_dir, 0o700)
 if kfd is not None:
@@ -211,6 +272,13 @@ for sub in ("noa", "transcripts"):
 
 traffic_dir = os.path.join(data_dir, "traffic")
 if os.path.isdir(traffic_dir) and not os.path.islink(traffic_dir):
+    tfd = open_real_dir(traffic_dir)
+    if tfd is not None:
+        try:
+            os.fchown(tfd, 0, 0)
+            os.fchmod(tfd, 0o755)
+        finally:
+            os.close(tfd)
     idx_fd = open_real_dir(os.path.join(traffic_dir, "_index"))
     if idx_fd is not None:
         try:
@@ -317,10 +385,11 @@ run_prod() {
   load_stage_env prod
   configure_stage_defaults prod "$port"
   require_staged_binary
+  RUN_BIN="$BIN"
   prepare_root_isolation_state
   printf '%s\n' "$$" > "$PID_FILE"
-  echo "==> ${PROJECT_KEY} prod (native) on http://${ARTEX_BIND_ADDR}:${PORT} (proxy=${ARTEX_PROXY_ADDR:-disabled}, exec=${ARTEX_EXEC_UID}:${ARTEX_EXEC_GID})"
-  exec "$BIN" \
+  echo "==> ${PROJECT_KEY} prod (native) on http://${ARTEX_BIND_ADDR}:${PORT} (proxy=${ARTEX_PROXY_ADDR:-disabled}, exec=${ARTEX_EXEC_UID}:${ARTEX_EXEC_GID}, bin=${RUN_BIN})"
+  exec "$RUN_BIN" \
     -addr "${ARTEX_BIND_ADDR}:${PORT}" \
     -proxy "${ARTEX_PROXY_ADDR}" \
     -data "${ARTEX_DATA_DIR}" \
