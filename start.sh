@@ -152,9 +152,16 @@ prepare_root_isolation_state() {
     echo "ERROR: refusing symlink ARTEX_RUNTIME_ROOT=$runtime_root" >&2
     exit 1
   fi
-  mkdir -p "$runtime_root" "$runtime_root/data" "$runtime_root/skills"
-  chown 0:0 "$runtime_root" "$runtime_root/data" "$runtime_root/skills"
-  chmod 0755 "$runtime_root" "$runtime_root/data" "$runtime_root/skills"
+  mkdir -p "$runtime_root"
+  chown 0:0 "$runtime_root"
+  chmod 0755 "$runtime_root"
+  for sub in data skills; do
+    if ! mountpoint -q "$runtime_root/$sub"; then
+      mkdir -p "$runtime_root/$sub"
+      chown 0:0 "$runtime_root/$sub"
+      chmod 0755 "$runtime_root/$sub"
+    fi
+  done
 
   # Sync the verified binary into /var/lib/artex/artex (root:root 0755) so the
   # unprivileged executor (uid 10001) can execute the bash/MCP shims and
@@ -186,10 +193,10 @@ prepare_root_isolation_state() {
     export ARTEX_SKILL_DIR="$runtime_root/skills"
   fi
   if [ -d "$SCRIPT_DIR/wordlists" ] && [ ! -L "$SCRIPT_DIR/wordlists" ]; then
-    mkdir -p "$runtime_root/wordlists"
-    chown 0:0 "$runtime_root/wordlists"
-    chmod 0755 "$runtime_root/wordlists"
     if ! mountpoint -q "$runtime_root/wordlists"; then
+      mkdir -p "$runtime_root/wordlists"
+      chown 0:0 "$runtime_root/wordlists"
+      chmod 0755 "$runtime_root/wordlists"
       mount --bind "$SCRIPT_DIR/wordlists" "$runtime_root/wordlists"
       mount -o remount,bind,ro "$runtime_root/wordlists" 2>/dev/null || true
     fi
