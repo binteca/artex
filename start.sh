@@ -129,14 +129,118 @@ configure_stage_defaults() {
 # prepare_root_isolation_state prepares root-only private directories, an
 # executor-traversable runtime root (/var/lib/artex), and a dedicated sticky
 # TMPDIR (/var/tmp/artex-tmp) when artex.service starts as root
-# (privileged_start). Keeping /opt untouched (2750 jcds:jcds) prevents the
-# unprivileged executor (uid 10001) from traversing /opt or seeing sibling
-# estate services, while bind-mounting /opt/artex/{data,skills,wordlists} into
-# /var/lib/artex keeps all persistent state under /opt/artex in place.
+# (privileged_start). It also locks down /opt/artex and every root-executed or
+# root-read entrypoint (start.sh, artex, jcds.config, install.sh, skills/,
+# wordlists/, scripts/) to root:root with non-group/non-world-writable modes so
+# non-root accounts (including prodsvc) cannot tamper with files run by root.
+# Keeping /opt untouched (2750 jcds:jcds) prevents the unprivileged executor
+# (uid 10001) from traversing /opt or seeing sibling estate services, while
+# bind-mounting /opt/artex/{data,skills,wordlists} into /var/lib/artex keeps
+# all persistent state under /opt/artex in place.
 # Every ownership/mode change uses O_NOFOLLOW + fstat + fchown/fchmod (never
 # following symlinks or touching multi-link files).
 prepare_root_isolation_state() {
   [ "$(id -u)" = "0" ] || return 0
+  for p in "$SCRIPT_DIR" "$SCRIPT_DIR/start.sh" "$BIN" "$JCDS_CONFIG" "$ARTEX_DATA_DIR" "$ARTEX_SKILL_DIR" "$ARTEX_JWT_KEY_DIR"; do
+    if [ -L "$p" ]; then
+      echo "ERROR: refusing symlink $p" >&2
+      exit 1
+    fi
+  done
+
+  # Lock down /opt/artex and every root-executed/parsed file BEFORE copying
+  # $BIN or bind-mounting directories into /var/lib/artex.
+  python3 -I -S -B - "$SCRIPT_DIR" "$(basename "$BIN")" "$(basename "$JCDS_CONFIG")" ".${PROJECT_KEY}.pid" <<'PY_LOCK'
+import errno, os, stat, sys
+
+script_dir, bin_name, cfg_name, legacy_pid = sys.argv[1:5]
+
+def open_real_dir(path, dir_fd=None):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            return None
+        raise
+    st = os.fstat(fd)
+    if not stat.S_ISDIR(st.st_mode):
+        os.close(fd)
+        raise RuntimeError(f"{path} is not a directory")
+    return fd
+
+def lock_regular_file(parent_fd, name, mode, required=True):
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT and not required:
+            return
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuntimeError(f"refusing non-regular root entrypoint file: {name}")
+        if st.st_nlink != 1:
+            raise RuntimeError(f"refusing hard-linked root entrypoint file: {name}")
+        os.fchown(fd, 0, 0)
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+def lock_readonly_tree(fd):
+    os.fchown(fd, 0, 0)
+    os.fchmod(fd, 0o755)
+    for name in os.listdir(fd):
+        cfd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            st = os.fstat(cfd)
+            if stat.S_ISDIR(st.st_mode):
+                lock_readonly_tree(cfd)
+            elif stat.S_ISREG(st.st_mode):
+                if st.st_nlink != 1:
+                    raise RuntimeError(f"refusing hard-linked asset file: {name}")
+                os.fchown(cfd, 0, 0)
+                os.fchmod(cfd, 0o755 if (st.st_mode & 0o111) else 0o644)
+            else:
+                raise RuntimeError(f"refusing special file under root asset tree: {name}")
+        finally:
+            os.close(cfd)
+
+sfd = open_real_dir(script_dir)
+if sfd is None:
+    raise RuntimeError(f"missing script_dir: {script_dir}")
+try:
+    os.fchown(sfd, 0, 0)
+    os.fchmod(sfd, 0o755)
+    lock_regular_file(sfd, "start.sh", 0o755, required=True)
+    lock_regular_file(sfd, bin_name, 0o755, required=True)
+    lock_regular_file(sfd, cfg_name, 0o644, required=True)
+    lock_regular_file(sfd, "install.sh", 0o755, required=False)
+    for tree in ("skills", "wordlists", "scripts"):
+        tfd = open_real_dir(tree, dir_fd=sfd)
+        if tfd is not None:
+            try:
+                lock_readonly_tree(tfd)
+            finally:
+                os.close(tfd)
+    # Remove any legacy root pidfile from /opt/artex now that root prod writes
+    # its pidfile inside /var/lib/artex. Refuse symlinks.
+    try:
+        pfd = os.open(legacy_pid, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=sfd)
+    except OSError as exc:
+        if exc.errno != errno.ENOENT:
+            raise
+    else:
+        try:
+            pst = os.fstat(pfd)
+            if not stat.S_ISREG(pst.st_mode):
+                raise RuntimeError(f"refusing non-regular legacy pidfile: {legacy_pid}")
+        finally:
+            os.close(pfd)
+        os.unlink(legacy_pid, dir_fd=sfd)
+finally:
+    os.close(sfd)
+PY_LOCK
+
   local tmp_dir="${ARTEX_TMPDIR:-/var/tmp/artex-tmp}"
   if [ -L "$tmp_dir" ]; then
     echo "ERROR: refusing symlink ARTEX_TMPDIR=$tmp_dir" >&2
@@ -155,6 +259,7 @@ prepare_root_isolation_state() {
   mkdir -p "$runtime_root"
   chown 0:0 "$runtime_root"
   chmod 0755 "$runtime_root"
+  PID_FILE="$runtime_root/.${PROJECT_KEY}.pid"
   for sub in data skills; do
     if ! mountpoint -q "$runtime_root/$sub"; then
       mkdir -p "$runtime_root/$sub"
@@ -315,19 +420,30 @@ require_staged_binary() {
 }
 
 stop_native() {
-  local stage="$1" port="$2" pid="" pids="" i=0
-  if [ -f "$PID_FILE" ]; then
-    pid="$(tr -d '[:space:]' < "$PID_FILE" 2>/dev/null || true)"
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      echo "==> stopping ${PROJECT_KEY} (${stage}) pid ${pid}"
-      kill -TERM "$pid" 2>/dev/null || true
-      while [ "$i" -lt 30 ] && kill -0 "$pid" 2>/dev/null; do
-        sleep 1
-        i=$((i + 1))
-      done
-    fi
-    rm -f "$PID_FILE"
+  local stage="$1" port="$2" pid="" pids="" i=0 pf=""
+  local -a pid_files=()
+  if [ "$stage" = "prod" ] && [ "$(id -u)" = "0" ]; then
+    pid_files+=("${ARTEX_RUNTIME_ROOT:-/var/lib/artex}/.${PROJECT_KEY}.pid")
   fi
+  pid_files+=("$PID_FILE")
+  for pf in "${pid_files[@]}"; do
+    if [ -f "$pf" ] && [ ! -L "$pf" ]; then
+      pid="$(tr -d '[:space:]' < "$pf" 2>/dev/null || true)"
+      case "$pid" in
+        ''|*[!0-9]*) pid="" ;;
+      esac
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        echo "==> stopping ${PROJECT_KEY} (${stage}) pid ${pid}"
+        kill -TERM "$pid" 2>/dev/null || true
+        i=0
+        while [ "$i" -lt 30 ] && kill -0 "$pid" 2>/dev/null; do
+          sleep 1
+          i=$((i + 1))
+        done
+      fi
+      rm -f "$pf"
+    fi
+  done
   if command -v lsof >/dev/null 2>&1; then
     pids="$(lsof -ti "TCP:${port}" -sTCP:LISTEN 2>/dev/null || true)"
     if [ -n "$pids" ]; then
