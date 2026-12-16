@@ -30,9 +30,11 @@ SSL-only on port 443, never gated per Rule #68, signed by `Binteca Internal Root
   starts via `lifecycle.supervisor.privileged_start: true` so `artex` runs with
   kernel executor isolation (`-exec-uid 10001 -exec-gid 10001`, fail-closed
   without `ARTEX_ALLOW_UNISOLATED`, locks `/opt/artex` and all root-executed/parsed
-  files (`start.sh`, `artex`, `jcds.config`, `install.sh`, `skills/`, `wordlists/`,
-  `scripts/`) to `root:root` (`0755`/`0644`) via `O_NOFOLLOW` + `fstat` +
-  `fchown`/`fchmod` on every `artex.service` start with PID tracking under
+  files (`start.sh`, `artex`, `jcds.config`, optional `config.json`, helper scripts,
+  `skills/`, `wordlists/`, `scripts/`, `data/traffic/_ca/*`, private data subtrees,
+  `keys/*`, `/var/tmp/artex-tmp`, and `/var/lib/artex/artex`) to `root:root` via
+  `O_NOFOLLOW` + `fstat` + `fchown`/`fchmod` before reading config on every
+  `artex.service` start with root-owned PID tracking under
   `/var/lib/artex/.artex.pid`, dedicated sticky `TMPDIR=/var/tmp/artex-tmp`,
   executor-traversable `/var/lib/artex` bind-mounting `/opt/artex/{data,skills}`
   so `/opt` stays `2750 jcds:jcds`, and `scram-sha-256` PostgreSQL
