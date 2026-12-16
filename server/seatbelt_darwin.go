@@ -29,6 +29,7 @@ func SeatbeltSupported() bool {
 }
 
 type seatbeltPaths struct {
+	AppDir          string
 	DataDir         string
 	KeyDir          string
 	ConfigPath      string
@@ -38,6 +39,8 @@ type seatbeltPaths struct {
 	ShimDir         string
 	ProfileDir      string
 	NormaDir        string
+	TmpDir          string
+	SelfExe         string
 	PGSocketDirs    []string
 	PGSocketPaths   []string
 	PGDataDir       string
@@ -45,6 +48,7 @@ type seatbeltPaths struct {
 	AppSettingsPath string
 	AppPrivateDirs  []string
 	AppPrivateFiles []string
+	UserHome        string
 	UserKeychains   string
 	LocalServiceLog string
 }
@@ -217,6 +221,10 @@ func collectSeatbeltPaths(t IsolationTargets, absDataDir, execHome, shimDir, pro
 		ShimDir:    canonicalPath(shimDir),
 		ProfileDir: canonicalPath(profileDir),
 		NormaDir:   canonicalPath(normaDir),
+		TmpDir:     canonicalPath(os.TempDir()),
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		p.SelfExe = canonicalPath(exe)
 	}
 	if t.KeyDir != "" {
 		p.KeyDir = canonicalPath(t.KeyDir)
@@ -236,6 +244,7 @@ func collectSeatbeltPaths(t IsolationTargets, absDataDir, execHome, shimDir, pro
 	// including Electron/Chromium session stores holding desktop operator tokens.
 	appDir := filepath.Dir(p.DataDir)
 	if !isSharedSystemDir(appDir) {
+		p.AppDir = appDir
 		p.PGDataDir = filepath.Join(appDir, "pgdata")
 		p.AppLogsDir = filepath.Join(appDir, "logs")
 		p.AppSettingsPath = filepath.Join(appDir, "settings.json")
@@ -244,6 +253,8 @@ func collectSeatbeltPaths(t IsolationTargets, absDataDir, execHome, shimDir, pro
 			filepath.Join(appDir, "Session Storage"),
 			filepath.Join(appDir, "IndexedDB"),
 			filepath.Join(appDir, "blob_storage"),
+			filepath.Join(appDir, "Network"),
+			filepath.Join(appDir, "Partitions"),
 		}
 		p.AppPrivateFiles = []string{
 			filepath.Join(appDir, "secrets.json"),
@@ -255,11 +266,13 @@ func collectSeatbeltPaths(t IsolationTargets, absDataDir, execHome, shimDir, pro
 			filepath.Join(appDir, "SharedStorage"),
 			filepath.Join(appDir, "SharedStorage-wal"),
 			filepath.Join(appDir, "Preferences"),
+			filepath.Join(appDir, "Local State"),
 		}
 	}
 
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		realHome := canonicalPath(home)
+		p.UserHome = realHome
 		p.UserKeychains = filepath.Join(realHome, "Library", "Keychains")
 		p.LocalServiceLog = filepath.Join(realHome, "Library", "Logs", "artex-local.log")
 	}
@@ -349,47 +362,131 @@ func buildSeatbeltProfile(p seatbeltPaths) string {
 	b.WriteString("(version 1)\n")
 	b.WriteString("(allow default)\n")
 
-	// 1. Deny reading server secrets, private data stores, PG sockets/data, and Keychains.
-	var readSubpaths, readLiterals []string
 	addUnique := func(dst *[]string, v string) {
 		if v != "" && !slices.Contains(*dst, v) {
 			*dst = append(*dst, v)
 		}
 	}
-	addUnique(&readSubpaths, p.KeyDir)
-	addUnique(&readLiterals, p.ConfigPath)
+
+	// 1. Deny reading the entire parent app support directory (covering every
+	//    current and future Electron/Chromium store, logs, pgdata, keys, config),
+	//    plus host credential stores and private server trees.
+	var readDenySubpaths, readDenyLiterals []string
+	addUnique(&readDenySubpaths, p.AppDir)
+	addUnique(&readDenySubpaths, p.KeyDir)
+	addUnique(&readDenyLiterals, p.ConfigPath)
 	if p.DataDir != "" {
-		addUnique(&readLiterals, filepath.Join(p.DataDir, "traffic", "_ca", "mitmproxy-ca.pem"))
-		addUnique(&readSubpaths, filepath.Join(p.DataDir, "traffic", "_index"))
-		addUnique(&readSubpaths, filepath.Join(p.DataDir, "traffic", "_blobs"))
-		addUnique(&readSubpaths, filepath.Join(p.DataDir, "transcripts"))
-		addUnique(&readSubpaths, filepath.Join(p.DataDir, "noa"))
+		addUnique(&readDenyLiterals, filepath.Join(p.DataDir, "traffic", "_ca", "mitmproxy-ca.pem"))
+		addUnique(&readDenySubpaths, filepath.Join(p.DataDir, "traffic", "_index"))
+		addUnique(&readDenySubpaths, filepath.Join(p.DataDir, "traffic", "_blobs"))
+		addUnique(&readDenySubpaths, filepath.Join(p.DataDir, "transcripts"))
+		addUnique(&readDenySubpaths, filepath.Join(p.DataDir, "noa"))
+		addUnique(&readDenySubpaths, filepath.Join(p.DataDir, ".exec-permissions-v1"))
 	}
 	for _, d := range p.PGSocketDirs {
-		addUnique(&readSubpaths, d)
+		addUnique(&readDenySubpaths, d)
 	}
 	for _, s := range p.PGSocketPaths {
-		addUnique(&readLiterals, s)
+		addUnique(&readDenyLiterals, s)
 	}
-	addUnique(&readSubpaths, p.PGDataDir)
-	addUnique(&readSubpaths, p.AppLogsDir)
-	addUnique(&readLiterals, p.AppSettingsPath)
+	addUnique(&readDenySubpaths, p.PGDataDir)
+	addUnique(&readDenySubpaths, p.AppLogsDir)
+	addUnique(&readDenyLiterals, p.AppSettingsPath)
 	for _, d := range p.AppPrivateDirs {
-		addUnique(&readSubpaths, d)
+		addUnique(&readDenySubpaths, d)
 	}
 	for _, f := range p.AppPrivateFiles {
-		addUnique(&readLiterals, f)
+		addUnique(&readDenyLiterals, f)
 	}
-	addUnique(&readSubpaths, p.UserKeychains)
-	addUnique(&readLiterals, p.LocalServiceLog)
-	addUnique(&readSubpaths, p.ProfileDir)
+	addUnique(&readDenySubpaths, p.UserKeychains)
+	addUnique(&readDenySubpaths, "/Library/Keychains")
+	if p.UserHome != "" {
+		addUnique(&readDenySubpaths, filepath.Join(p.UserHome, "Library", "LaunchAgents"))
+		addUnique(&readDenySubpaths, filepath.Join(p.UserHome, "Library", "Cookies"))
+		addUnique(&readDenySubpaths, filepath.Join(p.UserHome, ".ssh"))
+		addUnique(&readDenySubpaths, filepath.Join(p.UserHome, ".aws"))
+		addUnique(&readDenySubpaths, filepath.Join(p.UserHome, ".gnupg"))
+		addUnique(&readDenySubpaths, filepath.Join(p.UserHome, ".kube"))
+		addUnique(&readDenyLiterals, filepath.Join(p.UserHome, ".netrc"))
+		addUnique(&readDenyLiterals, filepath.Join(p.UserHome, ".pgpass"))
+	}
+	addUnique(&readDenyLiterals, p.LocalServiceLog)
+	addUnique(&readDenySubpaths, p.ProfileDir)
 
-	if len(readSubpaths) > 0 || len(readLiterals) > 0 {
+	if len(readDenySubpaths) > 0 || len(readDenyLiterals) > 0 {
 		b.WriteString("(deny file-read*\n")
-		for _, s := range readSubpaths {
+		for _, s := range readDenySubpaths {
 			fmt.Fprintf(&b, "    (subpath \"%s\")\n", sbplQuote(s))
 		}
-		for _, l := range readLiterals {
+		for _, l := range readDenyLiterals {
+			fmt.Fprintf(&b, "    (literal \"%s\")\n", sbplQuote(l))
+		}
+		b.WriteString(")\n")
+	}
+
+	// Re-allow traversal metadata on AppDir and reads strictly on agent-safe
+	// runtime subtrees (skills, wordlists, workspaces, spills, public MITM CA cert).
+	if p.AppDir != "" {
+		fmt.Fprintf(&b, "(allow file-read-metadata (literal \"%s\"))\n", sbplQuote(p.AppDir))
+	}
+	var readAllowSubpaths, readAllowLiterals []string
+	if p.DataDir != "" {
+		// Literal DataDir allows os.OpenRoot(DataDir) inside the file-tool helper
+		// without permitting reads of private DataDir children.
+		addUnique(&readAllowLiterals, p.DataDir)
+		addUnique(&readAllowSubpaths, p.ExecHome)
+		addUnique(&readAllowSubpaths, filepath.Join(p.DataDir, execScriptDir))
+		addUnique(&readAllowSubpaths, filepath.Join(p.DataDir, "spill"))
+		addUnique(&readAllowSubpaths, filepath.Join(p.DataDir, "tasks"))
+		addUnique(&readAllowSubpaths, filepath.Join(p.DataDir, "sessions"))
+		addUnique(&readAllowSubpaths, filepath.Join(p.DataDir, "browser-profiles"))
+		addUnique(&readAllowLiterals, filepath.Join(p.DataDir, "traffic"))
+		addUnique(&readAllowLiterals, filepath.Join(p.DataDir, "traffic", "_ca"))
+		addUnique(&readAllowLiterals, filepath.Join(p.DataDir, "traffic", "_ca", "mitmproxy-ca-cert.pem"))
+		addUnique(&readAllowLiterals, filepath.Join(p.DataDir, "traffic", "_ca", "mitmproxy-ca-cert.cer"))
+	}
+	addUnique(&readAllowSubpaths, p.SkillDir)
+	if p.AppDir != "" {
+		addUnique(&readAllowSubpaths, filepath.Join(p.AppDir, "wordlists"))
+	}
+	if len(readAllowSubpaths) > 0 || len(readAllowLiterals) > 0 {
+		b.WriteString("(allow file-read*\n")
+		for _, s := range readAllowSubpaths {
+			fmt.Fprintf(&b, "    (subpath \"%s\")\n", sbplQuote(s))
+		}
+		for _, l := range readAllowLiterals {
+			fmt.Fprintf(&b, "    (literal \"%s\")\n", sbplQuote(l))
+		}
+		b.WriteString(")\n")
+	}
+
+	// Final read-deny backstop on explicit secrets so unusual directory nesting
+	// can never re-expose keys, config, traffic index/blobs, transcripts, or PG.
+	var secretReadSubpaths, secretReadLiterals []string
+	addUnique(&secretReadSubpaths, p.KeyDir)
+	addUnique(&secretReadLiterals, p.ConfigPath)
+	addUnique(&secretReadSubpaths, p.ProfileDir)
+	addUnique(&secretReadSubpaths, p.PGDataDir)
+	for _, d := range p.PGSocketDirs {
+		addUnique(&secretReadSubpaths, d)
+	}
+	for _, s := range p.PGSocketPaths {
+		addUnique(&secretReadLiterals, s)
+	}
+	if p.DataDir != "" {
+		addUnique(&secretReadLiterals, filepath.Join(p.DataDir, "traffic", "_ca", "mitmproxy-ca.pem"))
+		addUnique(&secretReadSubpaths, filepath.Join(p.DataDir, "traffic", "_index"))
+		addUnique(&secretReadSubpaths, filepath.Join(p.DataDir, "traffic", "_blobs"))
+		addUnique(&secretReadSubpaths, filepath.Join(p.DataDir, "transcripts"))
+		addUnique(&secretReadSubpaths, filepath.Join(p.DataDir, "noa"))
+		addUnique(&secretReadSubpaths, filepath.Join(p.DataDir, ".exec-permissions-v1"))
+	}
+	if len(secretReadSubpaths) > 0 || len(secretReadLiterals) > 0 {
+		b.WriteString("(deny file-read*\n")
+		for _, s := range secretReadSubpaths {
+			fmt.Fprintf(&b, "    (subpath \"%s\")\n", sbplQuote(s))
+		}
+		for _, l := range secretReadLiterals {
 			fmt.Fprintf(&b, "    (literal \"%s\")\n", sbplQuote(l))
 		}
 		b.WriteString(")\n")
@@ -407,36 +504,62 @@ func buildSeatbeltProfile(p seatbeltPaths) string {
 		b.WriteString(")\n")
 	}
 
-	// 3. Deny writing across server-controlled trees (including parent app dir,
-	//    data root, tasks/<id>, skills, keys, scripts, spills, shims, norma temp).
-	var writeSubpaths, writeLiterals []string
-	addUnique(&writeSubpaths, p.DataDir)
-	addUnique(&writeSubpaths, p.KeyDir)
-	addUnique(&writeSubpaths, p.SkillDir)
-	addUnique(&writeLiterals, p.ConfigPath)
-	addUnique(&writeSubpaths, p.ConfigDir)
-	addUnique(&writeSubpaths, p.ShimDir)
-	addUnique(&writeSubpaths, p.ProfileDir)
-	addUnique(&writeSubpaths, p.NormaDir)
-	for _, d := range p.PGSocketDirs {
-		addUnique(&writeSubpaths, d)
+	// 3. Deny ALL file writes by default so an agent cannot tamper with the
+	//    server binary, LaunchAgents, wrapper scripts, shell rc files, or host
+	//    trees. Re-allow only scratch temp dirs and standard /dev endpoints.
+	b.WriteString("(deny file-write*)\n")
+	b.WriteString("(allow file-write*\n")
+	b.WriteString("    (subpath \"/private/tmp\")\n")
+	b.WriteString("    (subpath \"/private/var/tmp\")\n")
+	if p.TmpDir != "" && p.TmpDir != "/private/tmp" && p.TmpDir != "/private/var/tmp" {
+		fmt.Fprintf(&b, "    (subpath \"%s\")\n", sbplQuote(p.TmpDir))
 	}
-	addUnique(&writeSubpaths, p.PGDataDir)
-	addUnique(&writeSubpaths, p.AppLogsDir)
-	addUnique(&writeSubpaths, p.UserKeychains)
+	b.WriteString("    (literal \"/dev/null\")\n")
+	b.WriteString("    (literal \"/dev/zero\")\n")
+	b.WriteString("    (literal \"/dev/dtracehelper\")\n")
+	b.WriteString("    (literal \"/dev/tty\")\n")
+	b.WriteString("    (literal \"/dev/ptmx\")\n")
+	b.WriteString("    (literal \"/dev/stdout\")\n")
+	b.WriteString("    (literal \"/dev/stderr\")\n")
+	b.WriteString("    (subpath \"/dev/fd\")\n")
+	b.WriteString("    (regex #\"^/dev/ttys[0-9]+$\")\n")
+	b.WriteString(")\n")
 
-	if len(writeSubpaths) > 0 || len(writeLiterals) > 0 {
+	// 4. Explicitly deny writes across all server-controlled trees (even when
+	//    located beneath /tmp or TMPDIR in tests or ephemeral runs).
+	var writeDenySubpaths, writeDenyLiterals []string
+	addUnique(&writeDenySubpaths, p.AppDir)
+	addUnique(&writeDenySubpaths, p.DataDir)
+	addUnique(&writeDenySubpaths, p.KeyDir)
+	addUnique(&writeDenySubpaths, p.SkillDir)
+	addUnique(&writeDenyLiterals, p.ConfigPath)
+	addUnique(&writeDenySubpaths, p.ConfigDir)
+	addUnique(&writeDenySubpaths, p.ShimDir)
+	addUnique(&writeDenySubpaths, p.ProfileDir)
+	addUnique(&writeDenySubpaths, p.NormaDir)
+	for _, d := range p.PGSocketDirs {
+		addUnique(&writeDenySubpaths, d)
+	}
+	for _, s := range p.PGSocketPaths {
+		addUnique(&writeDenyLiterals, s)
+	}
+	addUnique(&writeDenySubpaths, p.PGDataDir)
+	addUnique(&writeDenySubpaths, p.AppLogsDir)
+	addUnique(&writeDenySubpaths, p.UserKeychains)
+	addUnique(&writeDenyLiterals, p.SelfExe)
+
+	if len(writeDenySubpaths) > 0 || len(writeDenyLiterals) > 0 {
 		b.WriteString("(deny file-write*\n")
-		for _, s := range writeSubpaths {
+		for _, s := range writeDenySubpaths {
 			fmt.Fprintf(&b, "    (subpath \"%s\")\n", sbplQuote(s))
 		}
-		for _, l := range writeLiterals {
+		for _, l := range writeDenyLiterals {
 			fmt.Fprintf(&b, "    (literal \"%s\")\n", sbplQuote(l))
 		}
 		b.WriteString(")\n")
 	}
 
-	// 4. Re-allow writes strictly INSIDE leaf run directories, exec-home, and
+	// 5. Re-allow writes strictly INSIDE leaf run directories, exec-home, and
 	//    browser profile scopes (SBPL last-match wins). The leaf directory itself
 	//    remains non-writable so the agent cannot rmdir, chmod, or rename it.
 	b.WriteString("(allow file-write*\n")
@@ -451,8 +574,55 @@ func buildSeatbeltProfile(p seatbeltPaths) string {
 	}
 	b.WriteString(")\n")
 
-	// 5. Block inspecting other processes (prevents reading server args/env).
+	// Final write-deny backstop on critical runtime/secret paths.
+	var writeBackstopSubpaths, writeBackstopLiterals []string
+	addUnique(&writeBackstopSubpaths, p.KeyDir)
+	addUnique(&writeBackstopLiterals, p.ConfigPath)
+	addUnique(&writeBackstopSubpaths, p.ShimDir)
+	addUnique(&writeBackstopSubpaths, p.ProfileDir)
+	addUnique(&writeBackstopSubpaths, p.NormaDir)
+	addUnique(&writeBackstopLiterals, p.SelfExe)
+	for _, d := range p.PGSocketDirs {
+		addUnique(&writeBackstopSubpaths, d)
+	}
+	if len(writeBackstopSubpaths) > 0 || len(writeBackstopLiterals) > 0 {
+		b.WriteString("(deny file-write*\n")
+		for _, s := range writeBackstopSubpaths {
+			fmt.Fprintf(&b, "    (subpath \"%s\")\n", sbplQuote(s))
+		}
+		for _, l := range writeBackstopLiterals {
+			fmt.Fprintf(&b, "    (literal \"%s\")\n", sbplQuote(l))
+		}
+		b.WriteString(")\n")
+	}
+
+	// 6. Isolate processes and block macOS sandbox-escape IPC/job surfaces:
+	//    - cannot inspect or signal the server, postgres, or sibling processes
+	//      outside this sandbox (child signaling inside the same sandbox works);
+	//    - cannot create launchd jobs, launch external apps via LaunchServices,
+	//      send AppleEvents, or talk to Keychain/launchd XPC escape daemons.
 	b.WriteString("(deny process-info* (target others))\n")
+	b.WriteString("(deny signal)\n")
+	b.WriteString("(allow signal (target self))\n")
+	b.WriteString("(allow signal (target children))\n")
+	b.WriteString("(deny job-creation)\n")
+	b.WriteString("(deny lsopen)\n")
+	b.WriteString("(deny appleevent-send)\n")
+	b.WriteString("(deny mach-lookup\n")
+	b.WriteString("    (global-name \"com.apple.security.agent\")\n")
+	b.WriteString("    (global-name \"com.apple.security.authhost\")\n")
+	b.WriteString("    (global-name \"com.apple.securityd.xpc\")\n")
+	b.WriteString("    (global-name \"com.apple.systemevents.agent\")\n")
+	b.WriteString("    (global-name \"com.apple.pasteboard.1\")\n")
+	b.WriteString("    (global-name-prefix \"com.apple.applescript.\")\n")
+	b.WriteString("    (global-name-prefix \"com.apple.xpc.launchd.\")\n")
+	b.WriteString(")\n")
+	b.WriteString("(deny process-exec\n")
+	b.WriteString("    (literal \"/bin/launchctl\")\n")
+	b.WriteString("    (literal \"/usr/bin/open\")\n")
+	b.WriteString("    (literal \"/usr/bin/crontab\")\n")
+	b.WriteString("    (literal \"/usr/bin/at\")\n")
+	b.WriteString(")\n")
 	return b.String()
 }
 

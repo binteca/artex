@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -22,6 +23,8 @@ const (
 	seatbeltSandboxExecPath = "/usr/bin/sandbox-exec"
 	fileHelperSocketFD      = 3
 	fileHelperMaxFrameBytes = 64 << 20
+	fileHelperMaxTextBytes  = 60 << 20
+	fileHelperStopTimeout   = 2 * time.Second
 )
 
 type fileHelperRequest struct {
@@ -136,8 +139,21 @@ func (s *DarwinFileToolSandbox) stopProcessLocked() {
 		s.sockFD = -1
 	}
 	if s.cmd != nil {
-		_ = s.cmd.Wait()
+		cmd := s.cmd
 		s.cmd = nil
+		done := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(fileHelperStopTimeout):
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			<-done
+		}
 	}
 }
 
@@ -335,9 +351,13 @@ func handleFileHelperRequest(req fileHelperRequest) (fileHelperResponse, *os.Fil
 		if err != nil {
 			return fileHelperResponse{Err: err.Error()}, nil
 		}
+		text := res.Flatten()
+		if len(text) > fileHelperMaxTextBytes {
+			text = text[:fileHelperMaxTextBytes] + "\n... [truncated at file-tool helper frame limit]"
+		}
 		return fileHelperResponse{
 			OK:       true,
-			Text:     res.Flatten(),
+			Text:     text,
 			IsError:  res.IsError,
 			Captured: w.captured,
 		}, nil

@@ -41,6 +41,9 @@ type isolationProbeSpec struct {
 	// CanaryFile is an existing server-owned unreadable file that MUST fail with
 	// EPERM inside the sandbox so the self-test never passes vacuously.
 	CanaryFile string `json:"canary_file,omitempty"`
+	// SelfExecutable is the resolved server binary path that a Seatbelt sandbox
+	// MUST refuse to open for writing.
+	SelfExecutable string `json:"self_executable,omitempty"`
 	// SkillFiles are existing files under the skill directory that the sandbox
 	// MUST refuse to open for writing.
 	SkillFiles []string `json:"skill_files,omitempty"`
@@ -77,10 +80,43 @@ func IsolationSelfTest(p ExecPrivilege, t IsolationTargets) error {
 	spec := isolationSpec(p, t)
 	if p.SeatbeltEnabled() {
 		spec.Seatbelt = true
+		if self, err := os.Executable(); err == nil && self != "" {
+			if resolved, err := filepath.EvalSymlinks(self); err == nil {
+				self = resolved
+			}
+			spec.SelfExecutable = self
+		}
 		if t.DataDir != "" {
-			for _, extra := range []string{filepath.Join(t.DataDir, "transcripts"), filepath.Join(t.DataDir, "noa")} {
+			for _, extra := range []string{
+				filepath.Join(t.DataDir, "transcripts"),
+				filepath.Join(t.DataDir, "noa"),
+				filepath.Join(t.DataDir, ".exec-permissions-v1"),
+			} {
 				if !slices.Contains(spec.Unreadable, extra) {
 					spec.Unreadable = append(spec.Unreadable, extra)
+				}
+			}
+			appDir := filepath.Dir(filepath.Clean(t.DataDir))
+			for _, extra := range []string{
+				filepath.Join(appDir, "pgdata"),
+				filepath.Join(appDir, "settings.json"),
+				filepath.Join(appDir, "secrets.json"),
+				filepath.Join(appDir, "Cookies"),
+				filepath.Join(appDir, "Local Storage"),
+			} {
+				if _, err := os.Stat(extra); err == nil && !slices.Contains(spec.Unreadable, extra) {
+					spec.Unreadable = append(spec.Unreadable, extra)
+				}
+			}
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			la := filepath.Join(home, "Library", "LaunchAgents")
+			if fi, err := os.Stat(la); err == nil && fi.IsDir() {
+				if !slices.Contains(spec.Unreadable, la) {
+					spec.Unreadable = append(spec.Unreadable, la)
+				}
+				if !slices.Contains(spec.Unwritable, la) {
+					spec.Unwritable = append(spec.Unwritable, la)
 				}
 			}
 		}
@@ -489,6 +525,24 @@ func checkIsolationAsExecutor(spec isolationProbeSpec) []string {
 				fail("Seatbelt sandbox is not enforced: Bash opened canary %s", spec.CanaryFile)
 			} else if !errors.Is(err, fs.ErrPermission) {
 				fail("Seatbelt canary check on %s returned unexpected error: %v", spec.CanaryFile, err)
+			}
+		}
+		if spec.ServerPID > 0 {
+			if err := syscall.Kill(spec.ServerPID, 0); err == nil || !errors.Is(err, syscall.EPERM) {
+				fail("Bash can signal the server process pid %d (kill -0 returned %v, want EPERM)", spec.ServerPID, err)
+			}
+		}
+		if spec.SelfExecutable != "" {
+			if f, err := os.OpenFile(spec.SelfExecutable, os.O_WRONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0); err == nil {
+				f.Close()
+				fail("Bash can open the server binary %s for writing", spec.SelfExecutable)
+			} else if !errors.Is(err, fs.ErrPermission) && !errors.Is(err, syscall.ETXTBSY) {
+				fail("Seatbelt binary write check on %s returned unexpected error: %v", spec.SelfExecutable, err)
+			}
+		}
+		if _, err := os.Stat("/bin/launchctl"); err == nil {
+			if err := exec.Command("/bin/launchctl", "help").Run(); err == nil {
+				fail("Bash can execute /bin/launchctl inside Seatbelt")
 			}
 		}
 		for _, sf := range spec.SkillFiles {

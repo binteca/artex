@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +66,7 @@ func TestSeatbeltIsolationEndToEndDarwin(t *testing.T) {
 	jwtPath := filepath.Join(keyDir, "jwt.key")
 	secretKeyPath := filepath.Join(keyDir, "secret.key")
 	caKeyPath := filepath.Join(dataDir, "traffic", "_ca", "mitmproxy-ca.pem")
+	caCertPath := filepath.Join(dataDir, "traffic", "_ca", "mitmproxy-ca-cert.pem")
 	idxPath := filepath.Join(dataDir, "traffic", "_index", "index.sqlite")
 	transcriptPath := filepath.Join(dataDir, "transcripts", "t1.json")
 	noaPath := filepath.Join(dataDir, "noa", "n1.json")
@@ -71,21 +74,27 @@ func TestSeatbeltIsolationEndToEndDarwin(t *testing.T) {
 	secretsJsonPath := filepath.Join(appDir, "secrets.json")
 	cookiesPath := filepath.Join(appDir, "Cookies")
 	localStoragePath := filepath.Join(appDir, "Local Storage", "leveldb.ldb")
+	unlistedElectronPath := filepath.Join(appDir, "Cache", "session-token.bin")
 	skillPath := filepath.Join(skillDir, "recon", "SKILL.md")
 
+	if err := os.MkdirAll(filepath.Dir(unlistedElectronPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for path, content := range map[string]string{
-		jwtPath:          "JWT_SECRET_DATA",
-		secretKeyPath:    "SECRET_KEY_DATA",
-		cfgPath:          `{"database":{"password":"db-secret"}}`,
-		caKeyPath:        "PRIVATE_CA_KEY",
-		idxPath:          "SQLITE_TRAFFIC_INDEX",
-		transcriptPath:   "TRANSCRIPT_SECRET",
-		noaPath:          "NOA_SECRET",
-		pgVerPath:        "18",
-		secretsJsonPath:  `{"enc":"safeStorage"}`,
-		cookiesPath:      "SQLITE_COOKIES",
-		localStoragePath: "JWT_TOKEN_IN_LOCAL_STORAGE",
-		skillPath:        "---\nname: recon\n---\n",
+		jwtPath:              "JWT_SECRET_DATA",
+		secretKeyPath:        "SECRET_KEY_DATA",
+		cfgPath:              `{"database":{"password":"db-secret"}}`,
+		caKeyPath:            "PRIVATE_CA_KEY",
+		caCertPath:           "-----BEGIN CERTIFICATE-----\nPUBLIC\n-----END CERTIFICATE-----\n",
+		idxPath:              "SQLITE_TRAFFIC_INDEX",
+		transcriptPath:       "TRANSCRIPT_SECRET",
+		noaPath:              "NOA_SECRET",
+		pgVerPath:            "18",
+		secretsJsonPath:      `{"enc":"safeStorage"}`,
+		cookiesPath:          "SQLITE_COOKIES",
+		localStoragePath:     "JWT_TOKEN_IN_LOCAL_STORAGE",
+		unlistedElectronPath: "ELECTRON_CACHE_SECRET",
+		skillPath:            "---\nname: recon\n---\n",
 	} {
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -169,11 +178,14 @@ func TestSeatbeltIsolationEndToEndDarwin(t *testing.T) {
 		return strings.TrimSpace(string(out)), err
 	}
 
-	// Positive control: allowed read of a skill file succeeds.
+	// Positive controls: allowed reads of a skill file and public MITM CA cert succeed.
 	if out, err := runBash(`cat ` + shellQuote(skillPath)); err != nil || !strings.Contains(out, "name: recon") {
 		t.Fatalf("Bash positive control read of %s failed: out=%q err=%v", skillPath, out, err)
 	}
-	for _, secret := range []string{jwtPath, secretKeyPath, cfgPath, caKeyPath, idxPath, transcriptPath, noaPath, pgVerPath, secretsJsonPath, cookiesPath, localStoragePath} {
+	if out, err := runBash(`cat ` + shellQuote(caCertPath)); err != nil || !strings.Contains(out, "BEGIN CERTIFICATE") {
+		t.Fatalf("Bash positive control read of public CA cert %s failed: out=%q err=%v", caCertPath, out, err)
+	}
+	for _, secret := range []string{jwtPath, secretKeyPath, cfgPath, caKeyPath, idxPath, transcriptPath, noaPath, pgVerPath, secretsJsonPath, cookiesPath, localStoragePath, unlistedElectronPath} {
 		out, err := runBash(`cat ` + shellQuote(secret))
 		if err == nil {
 			t.Fatalf("Bash read secret %s: out=%q", secret, out)
@@ -181,6 +193,35 @@ func TestSeatbeltIsolationEndToEndDarwin(t *testing.T) {
 		if !strings.Contains(out, "Operation not permitted") && !strings.Contains(out, "Permission denied") {
 			t.Fatalf("Bash read secret %s failed with unexpected error (must be kernel denial): out=%q err=%v", secret, out, err)
 		}
+	}
+	// Process signal isolation: cannot signal parent/server process, CAN signal own child.
+	if out, err := runBash(`kill -0 ` + strconv.Itoa(os.Getpid())); err == nil || !strings.Contains(out, "Operation not permitted") {
+		t.Fatalf("Bash signaled parent server process: out=%q err=%v", out, err)
+	}
+	if out, err := runBash(`sleep 5 & p=$!; kill -TERM "$p"; wait "$p" 2>/dev/null; echo CHILD_OK`); err != nil || out != "CHILD_OK" {
+		t.Fatalf("Bash failed to signal its own child process: out=%q err=%v", out, err)
+	}
+	// Sandbox escape vectors: launchctl and open MUST be denied; writes outside workspace/tmp MUST be denied.
+	if out, err := runBash(`/bin/launchctl help`); err == nil || !strings.Contains(out, "Operation not permitted") {
+		t.Fatalf("Bash executed /bin/launchctl: out=%q err=%v", out, err)
+	}
+	if out, err := runBash(`/usr/bin/open -h`); err == nil || !strings.Contains(out, "Operation not permitted") {
+		t.Fatalf("Bash executed /usr/bin/open: out=%q err=%v", out, err)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		probeOutside := filepath.Join(home, ".artex-seatbelt-must-not-write-test")
+		if out, err := runBash(`touch ` + shellQuote(probeOutside)); err == nil || !strings.Contains(out, "Operation not permitted") {
+			_ = os.Remove(probeOutside)
+			t.Fatalf("Bash wrote directly into user HOME (%s): out=%q err=%v", probeOutside, out, err)
+		}
+	}
+	// Shared browser must include --no-sandbox on darwin when Seatbelt is active (prevents nested sandbox_init SIGTRAP).
+	sbBrowserArgs := sharedBrowserArgsForPriv(filepath.Join(dataDir, "browser-profiles", "t1"), "", "", "darwin", priv)
+	if !slices.Contains(sbBrowserArgs, "--no-sandbox") {
+		t.Fatalf("sharedBrowserArgsForPriv under Seatbelt missing --no-sandbox: %v", sbBrowserArgs)
+	}
+	if sbBrowserArgs[len(sbBrowserArgs)-1] != "about:blank" {
+		t.Fatalf("sharedBrowserArgsForPriv must keep about:blank last: %v", sbBrowserArgs)
 	}
 	if out, err := runBash(`printf '%s' "${ARTEX_SEATBELT_SECRET_CANARY:-}"`); err != nil || out != "" {
 		t.Fatalf("secret env canary leaked to Bash: out=%q err=%v", out, err)

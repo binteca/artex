@@ -337,6 +337,28 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string) []string {
 	return append(args, "about:blank")
 }
 
+func sharedBrowserArgsForPriv(profileDir, proxy, caSPKI, goos string, priv ExecPrivilege) []string {
+	args := sharedBrowserArgs(profileDir, proxy, caSPKI, goos)
+	if priv.SeatbeltEnabled() {
+		hasNoSandbox := false
+		for _, a := range args {
+			if a == "--no-sandbox" {
+				hasNoSandbox = true
+				break
+			}
+		}
+		if !hasNoSandbox && len(args) > 0 {
+			// XNU forbids nested sandbox_init(); Chromium runs confined by ARTEX's
+			// outer Seatbelt profile instead of aborting on inner sandbox init.
+			out := make([]string, 0, len(args)+1)
+			out = append(out, args[:len(args)-1]...)
+			out = append(out, "--no-sandbox", args[len(args)-1])
+			return out
+		}
+	}
+	return args
+}
+
 // Ensure starts the browser for the given isolated profile scope (task or
 // session), or restarts it when the scope, proxy, or capture CA pin changed.
 func (b *sharedBrowser) Ensure(ctx context.Context, scope, proxy, caCertPath, holder string) error {
@@ -418,7 +440,7 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 		return fmt.Errorf("browser profile: %w", err)
 	}
 
-	args := sharedBrowserArgs(profileDir, proxy, caSPKI, runtime.GOOS)
+	args := sharedBrowserArgsForPriv(profileDir, proxy, caSPKI, runtime.GOOS, b.cfg.Priv)
 	cmd := exec.Command(exe, args...)
 	cmd.Env = agentProcessEnv(b.cfg.Priv)
 	applyExecCredential(cmd, b.cfg.Priv) // after Env: runs as the executor, HOME in its home
