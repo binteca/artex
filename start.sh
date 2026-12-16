@@ -121,39 +121,26 @@ configure_stage_defaults() {
     export ARTEX_JWT_KEY_DIR="${ARTEX_JWT_KEY_DIR:-$SCRIPT_DIR/keys}"
   fi
 
-  mkdir -p "$ARTEX_DATA_DIR" "$ARTEX_SKILL_DIR"
-  mkdir -p -m 0700 "$ARTEX_JWT_KEY_DIR"
-  chmod 0700 "$ARTEX_JWT_KEY_DIR" 2>/dev/null || true
+  if [ "$(id -u)" != "0" ]; then
+    mkdir -p "$ARTEX_DATA_DIR" "$ARTEX_SKILL_DIR"
+    mkdir -p -m 0700 "$ARTEX_JWT_KEY_DIR"
+    chmod 0700 "$ARTEX_JWT_KEY_DIR" 2>/dev/null || true
+  fi
 }
 
-# prepare_root_isolation_state prepares root-only private directories, an
-# executor-traversable runtime root (/var/lib/artex), and a dedicated sticky
-# TMPDIR (/var/tmp/artex-tmp) when artex.service starts as root
-# (privileged_start). It also locks down /opt/artex and every root-executed or
-# root-read entrypoint (start.sh, artex, jcds.config, install.sh, skills/,
-# wordlists/, scripts/) to root:root with non-group/non-world-writable modes so
-# non-root accounts (including prodsvc) cannot tamper with files run by root.
-# Keeping /opt untouched (2750 jcds:jcds) prevents the unprivileged executor
-# (uid 10001) from traversing /opt or seeing sibling estate services, while
-# bind-mounting /opt/artex/{data,skills,wordlists} into /var/lib/artex keeps
-# all persistent state under /opt/artex in place.
-# Every ownership/mode change uses O_NOFOLLOW + fstat + fchown/fchmod (never
-# following symlinks or touching multi-link files).
-prepare_root_isolation_state() {
+# lock_root_checkout_entrypoints locks down /opt/artex and every root-executed
+# or root-parsed file/tree (start.sh, artex, jcds.config, optional config.json,
+# helper scripts, skills/, wordlists/, scripts/) to root:root with non-group/
+# non-world-writable modes via O_NOFOLLOW + fstat + st_nlink == 1 + fchown/fchmod.
+# Called BEFORE reading jcds.config or loading stage env when running as root.
+lock_root_checkout_entrypoints() {
+  local require_bin="${1:-0}"
   [ "$(id -u)" = "0" ] || return 0
-  for p in "$SCRIPT_DIR" "$SCRIPT_DIR/start.sh" "$BIN" "$JCDS_CONFIG" "$ARTEX_DATA_DIR" "$ARTEX_SKILL_DIR" "$ARTEX_JWT_KEY_DIR"; do
-    if [ -L "$p" ]; then
-      echo "ERROR: refusing symlink $p" >&2
-      exit 1
-    fi
-  done
-
-  # Lock down /opt/artex and every root-executed/parsed file BEFORE copying
-  # $BIN or bind-mounting directories into /var/lib/artex.
-  python3 -I -S -B - "$SCRIPT_DIR" "$(basename "$BIN")" "$(basename "$JCDS_CONFIG")" ".${PROJECT_KEY}.pid" <<'PY_LOCK'
+  python3 -I -S -B - "$SCRIPT_DIR" "$(basename "$BIN")" "$(basename "$JCDS_CONFIG")" ".${PROJECT_KEY}.pid" "$require_bin" <<'PY_LOCK'
 import errno, os, stat, sys
 
-script_dir, bin_name, cfg_name, legacy_pid = sys.argv[1:5]
+script_dir, bin_name, cfg_name, legacy_pid, req_bin_arg = sys.argv[1:6]
+require_bin = req_bin_arg == "1"
 
 def open_real_dir(path, dir_fd=None):
     try:
@@ -212,9 +199,11 @@ try:
     os.fchown(sfd, 0, 0)
     os.fchmod(sfd, 0o755)
     lock_regular_file(sfd, "start.sh", 0o755, required=True)
-    lock_regular_file(sfd, bin_name, 0o755, required=True)
+    lock_regular_file(sfd, bin_name, 0o755, required=require_bin)
     lock_regular_file(sfd, cfg_name, 0o644, required=True)
-    lock_regular_file(sfd, "install.sh", 0o755, required=False)
+    lock_regular_file(sfd, "config.json", 0o600, required=False)
+    for helper_script in ("install.sh", "reset-password.sh", "update.sh", "build.sh", "dev.sh"):
+        lock_regular_file(sfd, helper_script, 0o755, required=False)
     for tree in ("skills", "wordlists", "scripts"):
         tfd = open_real_dir(tree, dir_fd=sfd)
         if tfd is not None:
@@ -223,7 +212,7 @@ try:
             finally:
                 os.close(tfd)
     # Remove any legacy root pidfile from /opt/artex now that root prod writes
-    # its pidfile inside /var/lib/artex. Refuse symlinks.
+    # its pidfile inside /var/lib/artex. Refuse symlinks/special files.
     try:
         pfd = os.open(legacy_pid, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=sfd)
     except OSError as exc:
@@ -240,25 +229,69 @@ try:
 finally:
     os.close(sfd)
 PY_LOCK
+}
+
+# prepare_root_isolation_state prepares root-only private directories, an
+# executor-traversable runtime root (/var/lib/artex), and a dedicated sticky
+# TMPDIR (/var/tmp/artex-tmp) when artex.service starts as root
+# (privileged_start). Keeping /opt untouched (2750 jcds:jcds) prevents the
+# unprivileged executor (uid 10001) from traversing /opt or seeing sibling
+# estate services, while bind-mounting /opt/artex/{data,skills,wordlists} into
+# /var/lib/artex keeps all persistent state under /opt/artex in place.
+# Every ownership/mode change uses O_NOFOLLOW + fstat + fchown/fchmod (never
+# following symlinks or touching multi-link files).
+prepare_root_isolation_state() {
+  [ "$(id -u)" = "0" ] || return 0
+  lock_root_checkout_entrypoints 1
+  for p in "$SCRIPT_DIR" "$SCRIPT_DIR/start.sh" "$BIN" "$JCDS_CONFIG" "$ARTEX_DATA_DIR" "$ARTEX_SKILL_DIR" "$ARTEX_JWT_KEY_DIR"; do
+    if [ -L "$p" ]; then
+      echo "ERROR: refusing symlink $p" >&2
+      exit 1
+    fi
+  done
 
   local tmp_dir="${ARTEX_TMPDIR:-/var/tmp/artex-tmp}"
-  if [ -L "$tmp_dir" ]; then
-    echo "ERROR: refusing symlink ARTEX_TMPDIR=$tmp_dir" >&2
-    exit 1
-  fi
-  mkdir -p "$tmp_dir"
-  chown 0:0 "$tmp_dir"
-  chmod 1777 "$tmp_dir"
-  export TMPDIR="$tmp_dir"
-
   local runtime_root="${ARTEX_RUNTIME_ROOT:-/var/lib/artex}"
-  if [ -L "$runtime_root" ]; then
-    echo "ERROR: refusing symlink ARTEX_RUNTIME_ROOT=$runtime_root" >&2
-    exit 1
-  fi
-  mkdir -p "$runtime_root"
-  chown 0:0 "$runtime_root"
-  chmod 0755 "$runtime_root"
+
+  # Create and lock TMPDIR, runtime root, and base data/skills/keys directories
+  # strictly via O_NOFOLLOW + fstat + fchown/fchmod (no path-based chown/chmod).
+  python3 -I -S -B - "$tmp_dir" "$runtime_root" "$ARTEX_DATA_DIR" "$ARTEX_SKILL_DIR" "$ARTEX_JWT_KEY_DIR" <<'PY_PREP'
+import errno, os, stat, sys
+
+tmp_dir, runtime_root, data_dir, skill_dir, key_dir = sys.argv[1:6]
+
+def ensure_dir_locked(path, mode):
+    norm = os.path.normpath(path)
+    parent = os.path.dirname(norm) or "/"
+    base = os.path.basename(norm)
+    if not base or base in (".", ".."):
+        raise RuntimeError(f"invalid directory path: {path}")
+    pfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            os.mkdir(base, mode, dir_fd=pfd)
+        except FileExistsError:
+            pass
+        fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISDIR(st.st_mode):
+                raise RuntimeError(f"{norm} is not a directory")
+            os.fchown(fd, 0, 0)
+            os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(pfd)
+
+ensure_dir_locked(tmp_dir, 0o1777)
+ensure_dir_locked(runtime_root, 0o755)
+ensure_dir_locked(data_dir, 0o755)
+ensure_dir_locked(skill_dir, 0o755)
+ensure_dir_locked(key_dir, 0o700)
+PY_PREP
+
+  export TMPDIR="$tmp_dir"
   PID_FILE="$runtime_root/.${PROJECT_KEY}.pid"
   for sub in data skills; do
     if ! mountpoint -q "$runtime_root/$sub"; then
@@ -307,19 +340,19 @@ PY_LOCK
     fi
   fi
 
-  python3 -I -S -B - "$ARTEX_JWT_KEY_DIR" "$ARTEX_DATA_DIR" <<'PY'
+  python3 -I -S -B - "$ARTEX_JWT_KEY_DIR" "$ARTEX_DATA_DIR" "$runtime_root" "$(basename "$exec_bin")" <<'PY'
 import errno, os, stat, sys
 
-key_dir, data_dir = sys.argv[1], sys.argv[2]
+key_dir, data_dir, runtime_root, exec_bin_name = sys.argv[1:5]
 
-def open_real_dir(path, create_mode=None):
+def open_real_dir(path, create_mode=None, dir_fd=None):
     if create_mode is not None:
         try:
-            os.mkdir(path, create_mode)
+            os.mkdir(path, create_mode, dir_fd=dir_fd)
         except FileExistsError:
             pass
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
     except OSError as exc:
         if exc.errno == errno.ENOENT:
             return None
@@ -330,30 +363,62 @@ def open_real_dir(path, create_mode=None):
         raise RuntimeError(f"{path} is not a directory")
     return fd
 
-def secure_dir_fd(fd, dir_mode, file_mode, recursive, only_names=None):
+def lock_regular_file(parent_fd, name, mode, required=True):
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT and not required:
+            return
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuntimeError(f"refusing non-regular file: {name}")
+        if st.st_nlink != 1:
+            raise RuntimeError(f"refusing hard-linked file: {name}")
+        os.fchown(fd, 0, 0)
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+def secure_dir_fd(fd, dir_mode, file_mode, recursive, file_modes=None):
     os.fchown(fd, 0, 0)
     os.fchmod(fd, dir_mode)
     for name in os.listdir(fd):
-        if only_names is not None and name not in only_names:
-            continue
         try:
             cfd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
         except OSError as exc:
-            if exc.errno in (errno.ENOENT, errno.ELOOP):
+            if exc.errno == errno.ENOENT:
                 continue
             raise
         try:
             st = os.fstat(cfd)
             if stat.S_ISDIR(st.st_mode):
                 if recursive:
-                    secure_dir_fd(cfd, dir_mode, file_mode, True)
+                    secure_dir_fd(cfd, dir_mode, file_mode, True, file_modes=file_modes)
             elif stat.S_ISREG(st.st_mode):
                 if st.st_nlink != 1:
                     raise RuntimeError(f"refusing hard-linked private file: {name}")
+                target_mode = file_modes.get(name, file_mode) if file_modes else file_mode
                 os.fchown(cfd, 0, 0)
-                os.fchmod(cfd, file_mode)
+                os.fchmod(cfd, target_mode)
+            else:
+                raise RuntimeError(f"refusing special file in private dir: {name}")
         finally:
             os.close(cfd)
+
+# Always enforce ownership/mode on /var/lib/artex/artex and optional config.json
+# even when cmp -s matched an existing binary.
+rfd = open_real_dir(runtime_root)
+if rfd is None:
+    raise RuntimeError(f"missing runtime_root: {runtime_root}")
+try:
+    os.fchown(rfd, 0, 0)
+    os.fchmod(rfd, 0o755)
+    lock_regular_file(rfd, exec_bin_name, 0o755, required=True)
+    lock_regular_file(rfd, "config.json", 0o600, required=False)
+finally:
+    os.close(rfd)
 
 # Top-level data directory owned by root:root 0755 so permission migration cache works.
 top_fd = open_real_dir(data_dir, 0o755)
@@ -361,54 +426,64 @@ if top_fd is not None:
     try:
         os.fchown(top_fd, 0, 0)
         os.fchmod(top_fd, 0o755)
+        for shared_top in ("tasks", "sessions"):
+            sfd = open_real_dir(shared_top, dir_fd=top_fd)
+            if sfd is not None:
+                try:
+                    os.fchown(sfd, 0, 0)
+                    os.fchmod(sfd, 0o755)
+                finally:
+                    os.close(sfd)
+        # Private data subtrees checked by LockDownPrivateDataDirs / workspaceDeniedPrefixes
+        for sub in ("noa", "transcripts", ".exec-permissions-v1", "archives", "egress-audit", "jepa"):
+            dfd = open_real_dir(sub, dir_fd=top_fd)
+            if dfd is not None:
+                try:
+                    secure_dir_fd(dfd, 0o700, 0o600, True)
+                finally:
+                    os.close(dfd)
+        tfd = open_real_dir("traffic", dir_fd=top_fd)
+        if tfd is not None:
+            try:
+                os.fchown(tfd, 0, 0)
+                os.fchmod(tfd, 0o755)
+                for priv_sub in ("_index", "_blobs", "_delete_staging"):
+                    pfd = open_real_dir(priv_sub, dir_fd=tfd)
+                    if pfd is not None:
+                        try:
+                            secure_dir_fd(pfd, 0o700, 0o600, True)
+                        finally:
+                            os.close(pfd)
+                ca_fd = open_real_dir("_ca", dir_fd=tfd)
+                if ca_fd is not None:
+                    try:
+                        # Lock CA private key (0600) AND public CA certs (0644) to root:root
+                        # so prodsvc cannot replace served MITM CA certificates.
+                        secure_dir_fd(
+                            ca_fd,
+                            0o755,
+                            0o600,
+                            False,
+                            file_modes={
+                                "mitmproxy-ca.pem": 0o600,
+                                "mitmproxy-ca-cert.pem": 0o644,
+                                "mitmproxy-ca-cert.cer": 0o644,
+                            },
+                        )
+                    finally:
+                        os.close(ca_fd)
+            finally:
+                os.close(tfd)
     finally:
         os.close(top_fd)
 
-# Keys directory (0700) and key files (0600)
+# Keys directory (0700) and all regular key files inside it (0600)
 kfd = open_real_dir(key_dir, 0o700)
 if kfd is not None:
     try:
-        secure_dir_fd(kfd, 0o700, 0o600, False, {"jwt.key", "secret.key"})
+        secure_dir_fd(kfd, 0o700, 0o600, False)
     finally:
         os.close(kfd)
-
-# Private data subtrees checked by LockDownPrivateDataDirs / execPermissionCache / traffic.LockDownIndex
-for sub in ("noa", "transcripts", ".exec-permissions-v1"):
-    p = os.path.join(data_dir, sub)
-    dfd = open_real_dir(p)
-    if dfd is not None:
-        try:
-            secure_dir_fd(dfd, 0o700, 0o600, True)
-        finally:
-            os.close(dfd)
-
-traffic_dir = os.path.join(data_dir, "traffic")
-if os.path.isdir(traffic_dir) and not os.path.islink(traffic_dir):
-    tfd = open_real_dir(traffic_dir)
-    if tfd is not None:
-        try:
-            os.fchown(tfd, 0, 0)
-            os.fchmod(tfd, 0o755)
-        finally:
-            os.close(tfd)
-    idx_fd = open_real_dir(os.path.join(traffic_dir, "_index"))
-    if idx_fd is not None:
-        try:
-            secure_dir_fd(idx_fd, 0o700, 0o600, False, {"index.sqlite", "index.sqlite-wal", "index.sqlite-shm", "index.sqlite-journal"})
-        finally:
-            os.close(idx_fd)
-    blobs_fd = open_real_dir(os.path.join(traffic_dir, "_blobs"))
-    if blobs_fd is not None:
-        try:
-            secure_dir_fd(blobs_fd, 0o700, 0o600, True)
-        finally:
-            os.close(blobs_fd)
-    ca_fd = open_real_dir(os.path.join(traffic_dir, "_ca"))
-    if ca_fd is not None:
-        try:
-            secure_dir_fd(ca_fd, 0o755, 0o600, False, {"mitmproxy-ca.pem"})
-        finally:
-            os.close(ca_fd)
 PY
 }
 
@@ -423,15 +498,33 @@ stop_native() {
   local stage="$1" port="$2" pid="" pids="" i=0 pf=""
   local -a pid_files=()
   if [ "$stage" = "prod" ] && [ "$(id -u)" = "0" ]; then
+    # Root prod tracks its PID exclusively under root-owned /var/lib/artex.
     pid_files+=("${ARTEX_RUNTIME_ROOT:-/var/lib/artex}/.${PROJECT_KEY}.pid")
+  else
+    pid_files+=("$PID_FILE")
   fi
-  pid_files+=("$PID_FILE")
   for pf in "${pid_files[@]}"; do
     if [ -f "$pf" ] && [ ! -L "$pf" ]; then
-      pid="$(tr -d '[:space:]' < "$pf" 2>/dev/null || true)"
-      case "$pid" in
-        ''|*[!0-9]*) pid="" ;;
-      esac
+      if [ "$(id -u)" = "0" ]; then
+        pid="$(python3 -I -S -B - "$pf" <<'PY_PID' 2>/dev/null || true
+import os, stat, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+try:
+    st = os.fstat(fd)
+    if stat.S_ISREG(st.st_mode) and st.st_uid == 0 and st.st_nlink == 1:
+        raw = os.read(fd, 32).decode("ascii", "ignore").strip()
+        if raw.isdigit():
+            print(raw)
+finally:
+    os.close(fd)
+PY_PID
+)"
+      else
+        pid="$(tr -d '[:space:]' < "$pf" 2>/dev/null || true)"
+        case "$pid" in
+          ''|*[!0-9]*) pid="" ;;
+        esac
+      fi
       if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
         echo "==> stopping ${PROJECT_KEY} (${stage}) pid ${pid}"
         kill -TERM "$pid" 2>/dev/null || true
@@ -504,6 +597,7 @@ run_dev() {
 
 run_prod() {
   local port
+  lock_root_checkout_entrypoints 0
   port="$(jcds_port prod)"
   load_stage_env prod
   configure_stage_defaults prod "$port"
