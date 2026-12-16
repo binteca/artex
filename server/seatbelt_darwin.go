@@ -43,6 +43,8 @@ type seatbeltPaths struct {
 	PGDataDir       string
 	AppLogsDir      string
 	AppSettingsPath string
+	AppPrivateDirs  []string
+	AppPrivateFiles []string
 	UserKeychains   string
 	LocalServiceLog string
 }
@@ -230,12 +232,30 @@ func collectSeatbeltPaths(t IsolationTargets, absDataDir, execHome, shimDir, pro
 		p.SkillDir = canonicalPath(t.SkillDir)
 	}
 
-	// Private sibling paths in the local app support directory (e.g. Artex UI).
+	// Private sibling paths in the local app support directory (e.g. Artex UI),
+	// including Electron/Chromium session stores holding desktop operator tokens.
 	appDir := filepath.Dir(p.DataDir)
 	if !isSharedSystemDir(appDir) {
 		p.PGDataDir = filepath.Join(appDir, "pgdata")
 		p.AppLogsDir = filepath.Join(appDir, "logs")
 		p.AppSettingsPath = filepath.Join(appDir, "settings.json")
+		p.AppPrivateDirs = []string{
+			filepath.Join(appDir, "Local Storage"),
+			filepath.Join(appDir, "Session Storage"),
+			filepath.Join(appDir, "IndexedDB"),
+			filepath.Join(appDir, "blob_storage"),
+		}
+		p.AppPrivateFiles = []string{
+			filepath.Join(appDir, "secrets.json"),
+			filepath.Join(appDir, "Cookies"),
+			filepath.Join(appDir, "Cookies-journal"),
+			filepath.Join(appDir, "Network Persistent State"),
+			filepath.Join(appDir, "Trust Tokens"),
+			filepath.Join(appDir, "Trust Tokens-journal"),
+			filepath.Join(appDir, "SharedStorage"),
+			filepath.Join(appDir, "SharedStorage-wal"),
+			filepath.Join(appDir, "Preferences"),
+		}
 	}
 
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -354,6 +374,12 @@ func buildSeatbeltProfile(p seatbeltPaths) string {
 	addUnique(&readSubpaths, p.PGDataDir)
 	addUnique(&readSubpaths, p.AppLogsDir)
 	addUnique(&readLiterals, p.AppSettingsPath)
+	for _, d := range p.AppPrivateDirs {
+		addUnique(&readSubpaths, d)
+	}
+	for _, f := range p.AppPrivateFiles {
+		addUnique(&readLiterals, f)
+	}
 	addUnique(&readSubpaths, p.UserKeychains)
 	addUnique(&readLiterals, p.LocalServiceLog)
 	addUnique(&readSubpaths, p.ProfileDir)

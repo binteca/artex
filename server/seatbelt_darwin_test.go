@@ -53,6 +53,8 @@ func TestSeatbeltIsolationEndToEndDarwin(t *testing.T) {
 		filepath.Join(dataDir, "traffic", "_index"),
 		filepath.Join(dataDir, "transcripts"),
 		filepath.Join(dataDir, "noa"),
+		filepath.Join(appDir, "Local Storage"),
+		filepath.Join(appDir, "Session Storage"),
 	} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -66,18 +68,24 @@ func TestSeatbeltIsolationEndToEndDarwin(t *testing.T) {
 	transcriptPath := filepath.Join(dataDir, "transcripts", "t1.json")
 	noaPath := filepath.Join(dataDir, "noa", "n1.json")
 	pgVerPath := filepath.Join(pgDataDir, "PG_VERSION")
+	secretsJsonPath := filepath.Join(appDir, "secrets.json")
+	cookiesPath := filepath.Join(appDir, "Cookies")
+	localStoragePath := filepath.Join(appDir, "Local Storage", "leveldb.ldb")
 	skillPath := filepath.Join(skillDir, "recon", "SKILL.md")
 
 	for path, content := range map[string]string{
-		jwtPath:        "JWT_SECRET_DATA",
-		secretKeyPath:  "SECRET_KEY_DATA",
-		cfgPath:        `{"database":{"password":"db-secret"}}`,
-		caKeyPath:      "PRIVATE_CA_KEY",
-		idxPath:        "SQLITE_TRAFFIC_INDEX",
-		transcriptPath: "TRANSCRIPT_SECRET",
-		noaPath:        "NOA_SECRET",
-		pgVerPath:      "18",
-		skillPath:      "---\nname: recon\n---\n",
+		jwtPath:          "JWT_SECRET_DATA",
+		secretKeyPath:    "SECRET_KEY_DATA",
+		cfgPath:          `{"database":{"password":"db-secret"}}`,
+		caKeyPath:        "PRIVATE_CA_KEY",
+		idxPath:          "SQLITE_TRAFFIC_INDEX",
+		transcriptPath:   "TRANSCRIPT_SECRET",
+		noaPath:          "NOA_SECRET",
+		pgVerPath:        "18",
+		secretsJsonPath:  `{"enc":"safeStorage"}`,
+		cookiesPath:      "SQLITE_COOKIES",
+		localStoragePath: "JWT_TOKEN_IN_LOCAL_STORAGE",
+		skillPath:        "---\nname: recon\n---\n",
 	} {
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -161,9 +169,17 @@ func TestSeatbeltIsolationEndToEndDarwin(t *testing.T) {
 		return strings.TrimSpace(string(out)), err
 	}
 
-	for _, secret := range []string{jwtPath, secretKeyPath, cfgPath, caKeyPath, idxPath, transcriptPath, noaPath, pgVerPath} {
-		if out, err := runBash(`cat "$1"` + " _ " + shellQuote(secret)); err == nil {
+	// Positive control: allowed read of a skill file succeeds.
+	if out, err := runBash(`cat ` + shellQuote(skillPath)); err != nil || !strings.Contains(out, "name: recon") {
+		t.Fatalf("Bash positive control read of %s failed: out=%q err=%v", skillPath, out, err)
+	}
+	for _, secret := range []string{jwtPath, secretKeyPath, cfgPath, caKeyPath, idxPath, transcriptPath, noaPath, pgVerPath, secretsJsonPath, cookiesPath, localStoragePath} {
+		out, err := runBash(`cat ` + shellQuote(secret))
+		if err == nil {
 			t.Fatalf("Bash read secret %s: out=%q", secret, out)
+		}
+		if !strings.Contains(out, "Operation not permitted") && !strings.Contains(out, "Permission denied") {
+			t.Fatalf("Bash read secret %s failed with unexpected error (must be kernel denial): out=%q err=%v", secret, out, err)
 		}
 	}
 	if out, err := runBash(`printf '%s' "${ARTEX_SEATBELT_SECRET_CANARY:-}"`); err != nil || out != "" {
