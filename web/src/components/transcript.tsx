@@ -29,7 +29,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { intlLocale, t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { reportsBashExit127 } from "@/lib/bash-exit-status";
 import { formatBytes } from "@/lib/format";
 import type { Activity } from "@/lib/types";
@@ -92,7 +92,8 @@ function groupSteps(steps: Activity[], chat: boolean): Group[] {
   const out: Group[] = [];
   const byToolId = new Map<string, Extract<Group, { type: "tool" }>>();
   for (const s of steps) {
-    if (s.kind === "usage") continue; // live token-usage marker — not a rendered step
+    // Usage markers and defender handoff metadata have no transcript body.
+    if (s.kind === "usage" || s.kind === "native_http_response_id") continue;
     if (s.kind === "round") {
       out.push({ type: "round", key: s.seq, label: s.summary || t("New round") }); // planner round boundary
       continue;
@@ -256,6 +257,9 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
       toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
     } catch (e) {
       toast.error((e as Error).message);
+      // 409: the request was already decided, possibly by the system. Reload
+      // it so the card shows that decision instead of the buttons.
+      if (e instanceof ApiError && e.status === 409) dispatch({ type: "retryRequested" });
     } finally {
       dispatch({ type: "request/finished", key: "decide" });
     }

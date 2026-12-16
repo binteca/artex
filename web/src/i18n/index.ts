@@ -11,12 +11,14 @@
 // To translate the UI into another language, add locales/<code>.json and register it below.
 
 import fr from "./locales/fr.json";
+import id from "./locales/id.json";
 import ptBR from "./locales/pt-BR.json";
 import tr from "./locales/tr.json";
 import vi from "./locales/vi.json";
 import zhCN from "./locales/zh-CN.json";
+import zhTW from "./locales/zh-TW.json";
 
-export type Locale = "tr" | "en" | "fr" | "pt-BR" | "zh-CN" | "vi";
+export type Locale = "tr" | "en" | "fr" | "id" | "pt-BR" | "zh-CN" | "zh-TW" | "vi";
 
 // Used when nothing is saved and the browser language is not one of LOCALES,
 // and for the static prerender, which has no browser.
@@ -26,8 +28,10 @@ export const LOCALES: { code: Locale; label: string }[] = [
   { code: "tr", label: "Türkçe" },
   { code: "en", label: "English" },
   { code: "fr", label: "Français" },
+  { code: "id", label: "Bahasa Indonesia" },
   { code: "pt-BR", label: "Português" },
   { code: "zh-CN", label: "简体中文" },
+  { code: "zh-TW", label: "繁體中文（台灣）" },
   { code: "vi", label: "Tiếng Việt" },
 ];
 
@@ -37,8 +41,10 @@ const DICTIONARIES: Record<Locale, Record<string, string>> = {
   tr: tr as Record<string, string>,
   en: {},
   fr: fr as Record<string, string>,
+  id: id as Record<string, string>,
   "pt-BR": ptBR as Record<string, string>,
   "zh-CN": zhCN as Record<string, string>,
+  "zh-TW": zhTW as Record<string, string>,
   vi: vi as Record<string, string>,
 };
 
@@ -46,8 +52,10 @@ const INTL_LOCALES: Record<Locale, string> = {
   tr: "tr-TR",
   en: "en-US",
   fr: "fr-FR",
+  id: "id-ID",
   "pt-BR": "pt-BR",
   "zh-CN": "zh-CN",
+  "zh-TW": "zh-TW",
   vi: "vi-VN",
 };
 
@@ -63,7 +71,11 @@ function detectLocale(): Locale {
   }
   for (const lang of window.navigator.languages ?? [window.navigator.language]) {
     const tag = lang?.toLowerCase();
-    const base = tag?.split("-")[0];
+    if (!tag) continue;
+    const base = tag.split("-")[0];
+    if (base === "zh") {
+      return /^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(tag) ? "zh-TW" : "zh-CN";
+    }
     // Prefer a full BCP 47 match, then the available locale for that language.
     const match =
       LOCALES.find((l) => l.code.toLowerCase() === tag) ??

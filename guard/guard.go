@@ -82,10 +82,42 @@ func (g *Guard) setGate(ic *intercept.Interceptor) {
 // Hooks returns the hook registry to attach to an agent session.
 func (g *Guard) Hooks() *hook.Registry { return g.reg }
 
+// Advisor is asked about a tool call once every check of the guard has let it
+// through, and may hold it back: message is then what the agent reads in place
+// of the tool result. It cannot let through a call the guard blocked. It is
+// not asked about a call that a rule, the judge or a person decided, so an
+// approval is never spent on a call that does not run.
+type Advisor func(ctx context.Context, toolName string, input []byte) (message string, hold bool)
+
+type advisorKey struct{}
+
+// WithAdvisor returns a context whose tool calls are put to a after the
+// guard's checks. A nil advisor leaves ctx as it is.
+func WithAdvisor(ctx context.Context, a Advisor) context.Context {
+	if a == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, advisorKey{}, a)
+}
+
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
-	res := g.applyIntercept(ctx, ev, cmd)
+	var decided bool
+	res := g.applyIntercept(ctx, ev, cmd, &decided)
+	if res.Decision != "block" {
+		if err := intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", ""); err != nil {
+			res = g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
+		}
+	}
+	if res.Decision != "block" && !decided {
+		// Last: the advisor only ever sees a call that would run.
+		if advise, ok := ctx.Value(advisorKey{}).(Advisor); ok {
+			if msg, hold := advise(ctx, ev.ToolName, ev.Input); hold {
+				res = g.block(ev.ToolName, msg, cmd)
+			}
+		}
+	}
 	if g.targetOnly {
 		// Not recorded on a pass: the audit ring is for the gated worker and chat
 		// calls. A block still writes through block().
@@ -112,10 +144,14 @@ func toolAuditCommand(ev hook.Event) string {
 		return in.Command
 	case "shell_send":
 		var in struct {
-			Text string `json:"text"`
+			Text  string `json:"text"`
+			Paste string `json:"paste"`
 		}
 		_ = json.Unmarshal(ev.Input, &in)
-		return in.Text
+		if in.Text != "" {
+			return in.Text
+		}
+		return in.Paste
 	}
 	return ""
 }
@@ -153,7 +189,10 @@ func (g *Guard) gateScope(ctx context.Context) (intercept.TargetScope, bool) {
 // An ExecuteExtraTool call is decided on the tool it dispatches as well: the
 // hook never sees that tool's name, so the rules are evaluated on the inner
 // name and input, and the stricter of the wrapper and inner decisions applies.
-func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) hook.Result {
+//
+// decided is set when the call that passes was decided by a rule, the judge or
+// a person (an allow, an answered ask, an approved target request).
+func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, decided *bool) hook.Result {
 	if g.targetOnly && g.interceptor != nil {
 		// The planner and the main agent run Bash too (#124, F11): the built-in
 		// deny rules apply to them, before the target gate. User rules and the
@@ -221,6 +260,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 			return g.block(ev.ToolName, TargetBlockMessage(res), cmd)
 		}
 	}
+	*decided = dec.Action != "" || len(unpinned) > 0
 	var ask *intercept.Decision
 	switch dec.Action {
 	case "allow":
@@ -251,9 +291,6 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
 		}
 	}
-	if err := intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", ""); err != nil {
-		return g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
-	}
 	return hook.Result{}
 }
 
@@ -279,13 +316,19 @@ type ruleDecision struct {
 	ok    bool
 }
 
-// consider keeps the stricter decision; on a tie the first one stands.
+// consider keeps the stricter decision; on a tie the first one stands. An ask
+// only an operator decides (HumanOnly) stays one whichever ask stands, so a
+// plain ask on the same call never hands it to Turbo.
 func (d *ruleDecision) consider(dec intercept.Decision, tool string, input []byte, ok bool) {
 	if !ok {
 		return
 	}
+	humanOnly := dec.Action == "ask" && dec.HumanOnly || d.ok && d.dec.Action == "ask" && d.dec.HumanOnly
 	if !d.ok || actionRank(dec.Action) > actionRank(d.dec.Action) {
 		d.dec, d.tool, d.input, d.ok = dec, tool, input, true
+	}
+	if d.dec.Action == "ask" && humanOnly {
+		d.dec.HumanOnly = true
 	}
 }
 
