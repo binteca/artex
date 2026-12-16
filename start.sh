@@ -169,7 +169,8 @@ def lock_regular_file(parent_fd, name, mode, required=True):
         if st.st_nlink != 1:
             raise RuntimeError(f"refusing hard-linked root entrypoint file: {name}")
         os.fchown(fd, 0, 0)
-        os.fchmod(fd, mode)
+        target_mode = (0o755 if (st.st_mode & 0o111) else 0o644) if mode is None else mode
+        os.fchmod(fd, target_mode)
     finally:
         os.close(fd)
 
@@ -203,7 +204,7 @@ try:
     lock_regular_file(sfd, cfg_name, 0o644, required=True)
     lock_regular_file(sfd, "config.json", 0o600, required=False)
     for helper_script in ("install.sh", "reset-password.sh", "update.sh", "build.sh", "dev.sh"):
-        lock_regular_file(sfd, helper_script, 0o755, required=False)
+        lock_regular_file(sfd, helper_script, None, required=False)
     for tree in ("skills", "wordlists", "scripts"):
         tfd = open_real_dir(tree, dir_fd=sfd)
         if tfd is not None:
@@ -377,7 +378,8 @@ def lock_regular_file(parent_fd, name, mode, required=True):
         if st.st_nlink != 1:
             raise RuntimeError(f"refusing hard-linked file: {name}")
         os.fchown(fd, 0, 0)
-        os.fchmod(fd, mode)
+        target_mode = (0o755 if (st.st_mode & 0o111) else 0o644) if mode is None else mode
+        os.fchmod(fd, target_mode)
     finally:
         os.close(fd)
 
