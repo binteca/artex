@@ -104,6 +104,7 @@ configure_stage_defaults() {
   export ARTEX_LLM_PRIVATE_ENDPOINTS="${ARTEX_LLM_PRIVATE_ENDPOINTS:-127.0.0.1:3188,zeus.int:443}"
   export ARTEX_UPDATE_CHECK="${ARTEX_UPDATE_CHECK:-0}"
   export ARTEX_INTERNAL_ONLY="${ARTEX_INTERNAL_ONLY:-1}"
+  export ARTEX_SANDBOX="${ARTEX_SANDBOX:-off}"
 
   if [ "$stage" = "prod" ]; then
     if [ "$ARTEX_BIND_ADDR" != "127.0.0.1" ]; then

@@ -26,7 +26,9 @@ SSL-only on port 443, never gated per Rule #68, signed by `Binteca Internal Root
   `./jcds remote deploy lab01 ~/Projects/Binteca/Security/artex prod --latest`.
 - **Loopback & executor isolation (Rule #5):** `start.sh prod` binds the HTTP API
   strictly to `127.0.0.1:3203`, runs the server-side MITM traffic proxy on
-  `127.0.0.1:8788`, trusts local Apache `X-Forwarded-*` from `127.0.0.1/32`, and
+  `127.0.0.1:8788`, trusts local Apache `X-Forwarded-*` from `127.0.0.1/32`, runs
+  with `ARTEX_SANDBOX=off` (no per-task Docker `artex-runner` on bare-metal
+  `lab01`), and
   starts via `lifecycle.supervisor.privileged_start: true` so `artex` runs with
   kernel executor isolation (`-exec-uid 10001 -exec-gid 10001`, fail-closed
   without `ARTEX_ALLOW_UNISOLATED`, locks `/opt/artex` and all root-executed/parsed
