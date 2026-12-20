@@ -216,7 +216,7 @@ func TestSeatbeltIsolationEndToEndDarwin(t *testing.T) {
 		}
 	}
 	// Shared browser must include --no-sandbox on darwin when Seatbelt is active (prevents nested sandbox_init SIGTRAP).
-	sbBrowserArgs := sharedBrowserArgsForPriv(filepath.Join(dataDir, "browser-profiles", "t1"), "", "", "darwin", priv)
+	sbBrowserArgs := sharedBrowserArgsForPriv(filepath.Join(dataDir, "browser-profiles", "t1"), "", "", "darwin", false, priv)
 	if !slices.Contains(sbBrowserArgs, "--no-sandbox") {
 		t.Fatalf("sharedBrowserArgsForPriv under Seatbelt missing --no-sandbox: %v", sbBrowserArgs)
 	}
