@@ -795,10 +795,29 @@ func isLoopbackHost(host string) bool {
 // for an authenticated route under those paths). The session is only ever
 // the bearer token (extractToken), so a foreign page cannot act with the
 // operator's session through a cookie the browser attaches on its own.
+func isAuthExemptPath(p string) bool {
+	if p == "/api/health" || p == "/api/ready" {
+		return true
+	}
+	if !strings.HasPrefix(p, "/api/auth/") {
+		return false
+	}
+	if p == "/api/auth/passkeys" || strings.HasPrefix(p, "/api/auth/passkeys/") {
+		switch p {
+		case "/api/auth/passkeys/status",
+			"/api/auth/passkeys/login/options",
+			"/api/auth/passkeys/login/verify":
+			return true
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/ready" {
+		if isAuthExemptPath(r.URL.Path) {
 			h.ServeHTTP(w, r)
 			return
 		}

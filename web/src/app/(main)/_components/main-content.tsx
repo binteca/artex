@@ -13,6 +13,7 @@ import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { cn } from "@/lib/utils";
 
+import { BiometricEnrollmentBanner } from "./biometric-enrollment-banner";
 import { SearchDialog } from "./sidebar/search-dialog";
 import { TargetGatePostureBanner } from "./target-gate-posture-banner";
 
@@ -90,6 +91,7 @@ export function MainContent({ children }: { children: ReactNode }) {
       <>
         {isolationBanner}
         <TargetGatePostureBanner />
+        <BiometricEnrollmentBanner />
         {updateBanner}
         {children}
       </>
@@ -100,6 +102,7 @@ export function MainContent({ children }: { children: ReactNode }) {
     <>
       {isolationBanner}
       <TargetGatePostureBanner />
+      <BiometricEnrollmentBanner />
       {updateBanner}
       <header
         className={cn(

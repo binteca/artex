@@ -59,9 +59,10 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     },
   });
   if (r.status === 401) {
-    // /auth/login answers 401 for bad credentials; every other 401 is an
-    // expired session. A wrong current password on change-password is a 403.
-    if (path === "/auth/login") {
+    // /auth/login and /auth/passkeys/login/* answer 401 for bad credentials or
+    // failed assertions; every other 401 is an expired session. A wrong current
+    // password on change-password is a 403.
+    if (path === "/auth/login" || path.startsWith("/auth/passkeys/login/")) {
       throw new ApiError(await errorMessage(r, t("Unauthorized")), 401);
     }
     clearSession();
@@ -80,6 +81,13 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
 const SIGN_OUT_TIMEOUT_MS = 5000;
 
 export async function signOut(): Promise<void> {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem("artex_skip_auto_biometric", "1");
+    }
+  } catch {
+    // Ignore restricted sessionStorage.
+  }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), SIGN_OUT_TIMEOUT_MS);
   try {

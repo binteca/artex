@@ -1,19 +1,25 @@
 "use client";
 
-import { useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useReducer, useRef } from "react";
 
 import { useRouter } from "next/navigation";
 
-import { AlertTriangle, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Check, Fingerprint, ShieldCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { auth } from "@/lib/auth";
+import {
+  clearSkipAutoBiometric,
+  isWebAuthnSupported,
+  isWebAuthnUserCancelled,
+  shouldSkipAutoBiometric,
+  signInWithPasskey,
+} from "@/lib/webauthn";
 
 import { initialLoginPageState, loginPageReducer } from "./_state/login-page.reducer";
 
@@ -23,7 +29,9 @@ export default function LoginPage() {
   const { password, agreed } = state.form;
   const { open: termsOpen, readToEnd } = state.terms;
   const { checking, submitting: loading, error } = state.status;
+  const { available: passkeyAvailable, authenticating: biometricLoading } = state.passkey;
   const termsBodyRef = useRef<HTMLDivElement>(null);
+  const autoBiometricTriggeredRef = useRef(false);
 
   // Scroll to the bottom of the terms (including when everything fits without scrolling) to unlock "Agree".
   function handleTermsScroll() {
@@ -41,6 +49,28 @@ export default function LoginPage() {
     if (el && el.scrollHeight <= el.clientHeight + 8) dispatch({ type: "termsChanged", patch: { readToEnd: true } });
   }, [termsOpen]);
 
+  const runBiometricLogin = useCallback(async (auto: boolean) => {
+    if (!auto) {
+      clearSkipAutoBiometric();
+    }
+    dispatch({ type: "passkeyStarted" });
+    try {
+      const res = await signInWithPasskey();
+      auth.setToken(res.token);
+      clearSkipAutoBiometric();
+      window.location.replace("/dashboard/");
+    } catch (err) {
+      if (isWebAuthnUserCancelled(err)) {
+        // User dismissed the Touch ID / Face ID prompt: leave password fallback cleanly accessible.
+        return;
+      }
+      const message = err instanceof Error && err.message ? err.message : t("Biometric sign-in failed");
+      dispatch({ type: "submitFailed", error: message });
+    } finally {
+      dispatch({ type: "passkeyFinished" });
+    }
+  }, []);
+
   useEffect(() => {
     // Already signed in — go straight to the main UI (static export has no middleware to do this redirect).
     const token = auth.getToken();
@@ -51,14 +81,36 @@ export default function LoginPage() {
       window.location.replace("/function/tasks");
       return;
     }
-    api
-      .authStatus()
-      .then(({ initialized }) => {
-        if (!initialized) router.replace("/setup");
+    let cancelled = false;
+    Promise.all([api.authStatus(), api.passkeyStatus().catch(() => null)])
+      .then(([status, pkStatus]) => {
+        if (cancelled) return;
+        if (!status.initialized) {
+          router.replace("/setup");
+          return;
+        }
+        const canBiometric = Boolean(pkStatus?.enabled && pkStatus.has_passkeys && isWebAuthnSupported());
+        dispatch({ type: "passkeyChecked", available: canBiometric, count: pkStatus?.count ?? 0 });
       })
-      .catch(() => dispatch({ type: "statusCheckFailed", error: t("Unable to connect to the backend service") }))
-      .finally(() => dispatch({ type: "statusChecked" }));
+      .catch(() => {
+        if (!cancelled) {
+          dispatch({ type: "statusCheckFailed", error: t("Unable to connect to the backend service") });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) dispatch({ type: "statusChecked" });
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [router]);
+
+  useEffect(() => {
+    if (checking || !passkeyAvailable || autoBiometricTriggeredRef.current) return;
+    if (shouldSkipAutoBiometric()) return;
+    autoBiometricTriggeredRef.current = true;
+    void runBiometricLogin(true);
+  }, [checking, passkeyAvailable, runBiometricLogin]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -70,6 +122,7 @@ export default function LoginPage() {
     try {
       const { token } = await api.login("ARTEX", password);
       auth.setToken(token);
+      clearSkipAutoBiometric();
       window.location.replace("/function/tasks");
     } catch {
       dispatch({ type: "submitFailed", error: t("Incorrect username or password") });
@@ -95,7 +148,7 @@ export default function LoginPage() {
   const [agreeBefore, agreeAfter = ""] = t("I have read and agree to {terms}").split("{terms}");
 
   return (
-    <div className="flex h-dvh">
+    <div className="flex min-h-dvh">
       {/* Left panel */}
       <div className="hidden flex-col items-center justify-center bg-primary p-12 text-center lg:flex lg:w-1/3">
         <div className="relative flex items-center justify-center">
@@ -111,18 +164,45 @@ export default function LoginPage() {
       </div>
 
       {/* Right panel */}
-      <div className="flex w-full items-center justify-center bg-background p-8 lg:w-2/3">
-        <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
-          <div className="space-y-4 text-center">
+      <div className="flex w-full items-center justify-center bg-background p-5 sm:p-8 lg:w-2/3">
+        <div className="w-full max-w-md space-y-8 py-8 sm:py-16 lg:py-24">
+          <div className="space-y-3 text-center">
             <h2 className="text-2xl font-medium tracking-tight">{t("Sign in")}</h2>
-            <p className="mx-auto max-w-xl text-muted-foreground">
+            <p className="mx-auto max-w-xl text-sm text-muted-foreground sm:text-base">
               {t("Welcome back — enter your password to continue using ARTEX")}
             </p>
           </div>
+
+          {passkeyAvailable && (
+            <div className="space-y-3">
+              <Button
+                type="button"
+                className="min-h-11 w-full sm:min-h-10"
+                disabled={biometricLoading || loading}
+                onClick={() => void runBiometricLogin(false)}
+                aria-label={t("Sign in with Biometrics (Touch ID / Face ID)")}
+              >
+                <Fingerprint className="size-4 shrink-0" />
+                <span>{biometricLoading ? t("Waiting for Biometrics…") : t("Sign in with Biometrics")}</span>
+                {!biometricLoading && (
+                  <span className="hidden text-primary-foreground/80 sm:inline">({t("Touch ID / Face ID")})</span>
+                )}
+              </Button>
+              <p className="text-center text-xs text-muted-foreground sm:hidden">
+                {t("Touch ID / Face ID / Windows Hello")}
+              </p>
+              <div className="relative flex items-center py-1">
+                <div className="flex-1 border-t border-border" />
+                <span className="px-3 text-xs text-muted-foreground">{t("or sign in with password")}</span>
+                <div className="flex-1 border-t border-border" />
+              </div>
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="space-y-1.5">
               <Label htmlFor="username">{t("Username")}</Label>
-              <Input id="username" value="ARTEX" readOnly className="bg-muted text-muted-foreground" />
+              <Input id="username" value="ARTEX" readOnly className="h-11 bg-muted text-muted-foreground sm:h-9" />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="password">{t("Password")}</Label>
@@ -132,31 +212,59 @@ export default function LoginPage() {
                 value={password}
                 onChange={(e) => dispatch({ type: "formChanged", patch: { password: e.target.value } })}
                 placeholder={t("Enter your password")}
-                autoFocus
+                autoFocus={!passkeyAvailable}
                 autoComplete="current-password"
+                className="h-11 sm:h-9"
               />
             </div>
-            <div className="flex items-start gap-2">
-              <Checkbox
-                id="agree-terms"
-                checked={agreed}
-                onCheckedChange={(v) => dispatch({ type: "formChanged", patch: { agreed: v === true } })}
-                className="mt-0.5"
-              />
-              <Label htmlFor="agree-terms" className="text-sm font-normal leading-relaxed text-muted-foreground">
-                {agreeBefore}
-                <button
-                  type="button"
-                  onClick={() => dispatch({ type: "termsChanged", patch: { open: true } })}
-                  className="mx-0.5 font-medium text-primary underline-offset-4 hover:underline"
+            <div className="flex items-center gap-1 sm:items-start sm:gap-2">
+              <div className="relative -ml-3 flex min-h-11 min-w-11 shrink-0 items-center justify-center sm:ml-0 sm:min-h-5 sm:min-w-5">
+                <input
+                  id="agree-terms"
+                  type="checkbox"
+                  checked={agreed}
+                  onChange={(e) => dispatch({ type: "formChanged", patch: { agreed: e.target.checked } })}
+                  className="peer absolute inset-0 size-full cursor-pointer opacity-0"
+                />
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none flex size-4 items-center justify-center rounded-[4px] border transition-colors peer-focus-visible:border-ring peer-focus-visible:ring-3 peer-focus-visible:ring-ring/50 ${
+                    agreed
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-input bg-background dark:bg-input/30"
+                  }`}
                 >
-                  {t("Terms of Use")}
-                </button>
-                {agreeAfter}
+                  {agreed && <Check className="size-3.5" />}
+                </span>
+              </div>
+              <Label
+                htmlFor="agree-terms"
+                className="min-w-0 flex-1 text-sm font-normal leading-relaxed text-muted-foreground"
+              >
+                <span>
+                  {agreeBefore}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      dispatch({ type: "termsChanged", patch: { open: true } });
+                    }}
+                    className="mx-0.5 inline-flex min-h-11 items-center font-medium text-primary underline-offset-4 hover:underline sm:min-h-0"
+                  >
+                    {t("Terms of Use")}
+                  </button>
+                  {agreeAfter}
+                </span>
               </Label>
             </div>
             {error && <p className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" className="w-full" disabled={loading || !password || !agreed}>
+            <Button
+              type="submit"
+              variant={passkeyAvailable ? "outline" : "default"}
+              className="min-h-11 w-full sm:min-h-10"
+              disabled={loading || biometricLoading || !password || !agreed}
+            >
               {loading ? t("Signing in...") : t("Sign in")}
             </Button>
           </form>
@@ -338,7 +446,12 @@ export default function LoginPage() {
               {readToEnd ? t("You have read all the terms") : t("Scroll the terms to the bottom to confirm")}
             </p>
             <DialogClose asChild>
-              <Button type="button" disabled={!readToEnd} onClick={() => dispatch({ type: "termsAgreed" })}>
+              <Button
+                type="button"
+                className="min-h-11 sm:min-h-9"
+                disabled={!readToEnd}
+                onClick={() => dispatch({ type: "termsAgreed" })}
+              >
                 {t("I have read and agree to all the terms")}
               </Button>
             </DialogClose>

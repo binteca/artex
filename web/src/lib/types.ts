@@ -2073,3 +2073,91 @@ export interface InterceptPendingSummary {
   total: number;
   agents: { agent_name: string; count: number }[];
 }
+
+export interface PasskeyStatus {
+  enabled: boolean;
+  rp_id: string;
+  origin: string;
+  has_passkeys: boolean;
+  count: number;
+}
+
+export interface PasskeyDescriptor {
+  type: "public-key";
+  id: string;
+  transports?: string[];
+}
+
+export interface PasskeyItem {
+  id: string;
+  label: string;
+  rp_id: string;
+  alg: number;
+  transports: string[];
+  sign_count?: number;
+  created_at: string;
+  last_used_at?: string | null;
+}
+
+export interface PasskeyLoginOptionsResponse {
+  challenge_id: string;
+  publicKey: {
+    challenge: string;
+    rpId: string;
+    timeout: number;
+    userVerification: UserVerificationRequirement;
+    allowCredentials: PasskeyDescriptor[];
+  };
+}
+
+export interface PasskeyLoginVerifyRequest {
+  challenge_id: string;
+  id: string;
+  rawId: string;
+  type: "public-key";
+  response: {
+    clientDataJSON: string;
+    authenticatorData: string;
+    signature: string;
+    userHandle?: string;
+  };
+}
+
+export interface PasskeyLoginVerifyResponse {
+  token: string;
+  username: string;
+  passkey_id: string;
+}
+
+export interface PasskeyRegisterOptionsResponse {
+  challenge_id: string;
+  publicKey: {
+    challenge: string;
+    rp: { id: string; name: string };
+    user: { id: string; name: string; displayName: string };
+    pubKeyCredParams: { type: "public-key"; alg: number }[];
+    timeout: number;
+    attestation: AttestationConveyancePreference;
+    authenticatorSelection: {
+      authenticatorAttachment: AuthenticatorAttachment;
+      userVerification: UserVerificationRequirement;
+      residentKey: ResidentKeyRequirement;
+    };
+    excludeCredentials: PasskeyDescriptor[];
+  };
+}
+
+export interface PasskeyRegisterVerifyRequest {
+  challenge_id: string;
+  label?: string;
+  id: string;
+  rawId: string;
+  type: "public-key";
+  response: {
+    clientDataJSON: string;
+    attestationObject: string;
+    transports?: string[];
+    publicKey?: string;
+    publicKeyAlgorithm?: number;
+  };
+}

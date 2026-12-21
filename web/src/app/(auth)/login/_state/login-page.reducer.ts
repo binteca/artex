@@ -16,10 +16,17 @@ export type LoginStatus = {
   error: string;
 };
 
+export type LoginPasskey = {
+  available: boolean;
+  count: number;
+  authenticating: boolean;
+};
+
 export type LoginPageState = {
   form: LoginForm;
   terms: LoginTerms;
   status: LoginStatus;
+  passkey: LoginPasskey;
 };
 
 export type LoginPageAction =
@@ -28,6 +35,9 @@ export type LoginPageAction =
   | { type: "termsAgreed" }
   | { type: "statusCheckFailed"; error: string }
   | { type: "statusChecked" }
+  | { type: "passkeyChecked"; available: boolean; count: number }
+  | { type: "passkeyStarted" }
+  | { type: "passkeyFinished" }
   | { type: "validationFailed"; error: string }
   | { type: "submitStarted" }
   | { type: "submitFailed"; error: string }
@@ -37,6 +47,7 @@ export const initialLoginPageState: LoginPageState = {
   form: { password: "", agreed: false },
   terms: { open: false, readToEnd: false },
   status: { checking: true, submitting: false, error: "" },
+  passkey: { available: false, count: 0, authenticating: false },
 };
 
 function withStatus(state: LoginPageState, patch: Partial<LoginStatus>): LoginPageState {
@@ -57,6 +68,20 @@ export function loginPageReducer(state: LoginPageState, action: LoginPageAction)
       return withStatus(state, { error: action.error });
     case "statusChecked":
       return withStatus(state, { checking: false });
+    case "passkeyChecked":
+      return setSlice(
+        state,
+        "passkey",
+        mergePatch(state.passkey, { available: action.available, count: action.count }),
+      );
+    case "passkeyStarted":
+      return {
+        ...state,
+        passkey: { ...state.passkey, authenticating: true },
+        status: { ...state.status, error: "" },
+      };
+    case "passkeyFinished":
+      return setSlice(state, "passkey", mergePatch(state.passkey, { authenticating: false }));
     case "submitStarted":
       return withStatus(state, { submitting: true, error: "" });
     case "submitFinished":

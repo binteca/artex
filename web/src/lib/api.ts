@@ -81,6 +81,13 @@ import type {
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
+  PasskeyItem,
+  PasskeyLoginOptionsResponse,
+  PasskeyLoginVerifyRequest,
+  PasskeyLoginVerifyResponse,
+  PasskeyRegisterOptionsResponse,
+  PasskeyRegisterVerifyRequest,
+  PasskeyStatus,
   PromptVar,
   PromptVersion,
   SessionTokenUsage,
@@ -419,6 +426,16 @@ export const api = {
     post<{ token: string }>("/auth/init", { password, setup_token: setupToken }),
   changePassword: (oldPassword: string, newPassword: string) =>
     post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
+  passkeyStatus: () => get<PasskeyStatus>("/auth/passkeys/status"),
+  passkeyLoginOptions: () => post<PasskeyLoginOptionsResponse>("/auth/passkeys/login/options", {}),
+  passkeyLoginVerify: (body: PasskeyLoginVerifyRequest) =>
+    post<PasskeyLoginVerifyResponse>("/auth/passkeys/login/verify", body),
+  passkeys: () => get<{ passkeys: PasskeyItem[] }>("/auth/passkeys").then((r) => arr(r.passkeys)),
+  passkeyRegisterOptions: (label?: string) =>
+    post<PasskeyRegisterOptionsResponse>("/auth/passkeys/register/options", label ? { label } : {}),
+  passkeyRegisterVerify: (body: PasskeyRegisterVerifyRequest) =>
+    post<PasskeyItem>("/auth/passkeys/register/verify", body),
+  deletePasskey: (id: string) => del<void>(`/auth/passkeys/${encodeURIComponent(id)}`),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>

@@ -1100,6 +1100,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/auth/status") return { initialized: true };
   if (path === "/auth/login" || path === "/auth/init") return { token: "mock-demo" };
   if (path === "/auth/change-password") return { ok: true };
+  if (path === "/auth/passkeys/status")
+    return { enabled: true, rp_id: "localhost", origin: "http://localhost", has_passkeys: false, count: 0 };
+  if (path === "/auth/passkeys" && m === "GET") return { passkeys: [] };
+  if (path.startsWith("/auth/passkeys/") && m === "DELETE") return undefined;
   if (path === "/target-gate/posture" && m === "GET") return getMockTargetGatePosture(mockTasks);
 
   // ── task cold archives ──

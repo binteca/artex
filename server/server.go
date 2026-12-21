@@ -96,6 +96,12 @@ type Server struct {
 	sessions  sessionStore
 	sessCache sessionCache
 
+	// WebAuthn passkeys: passkeys overrides m.pg in unit tests; webauthnChallenges
+	// holds single-use random 32-byte challenges in memory with a 2-minute TTL.
+	passkeys           webauthnStore
+	webauthnMu         sync.Mutex
+	webauthnChallenges *webauthnChallengeStore
+
 	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
 	// production (strict public-only default; only exact host:port entries in
 	// ARTEX_LLM_PRIVATE_ENDPOINTS may resolve to private addresses).
@@ -883,12 +889,20 @@ func (s *Server) apiRoutes() *apiMux {
 	s.registerSideRoutes(mux)
 	s.registerSharedBrowserRoutes(mux)
 
-	// Auth routes — exempt from JWT check (handled in requireAuth)
+	// Auth routes — public endpoints are exempt from JWT check in requireAuth;
+	// passkey management endpoints require an authenticated session.
 	s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)
 	s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
 	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
 	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
 	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
+	s.handle(mux, "GET /api/auth/passkeys/status", perm.Public, s.passkeysStatus)
+	s.handle(mux, "POST /api/auth/passkeys/login/options", perm.Public, s.passkeysLoginOptions)
+	s.handle(mux, "POST /api/auth/passkeys/login/verify", perm.Public, s.passkeysLoginVerify)
+	s.handle(mux, "GET /api/auth/passkeys", perm.Authenticated, s.passkeysList)
+	s.handle(mux, "POST /api/auth/passkeys/register/options", perm.Authenticated, s.passkeysRegisterOptions)
+	s.handle(mux, "POST /api/auth/passkeys/register/verify", perm.Authenticated, s.passkeysRegisterVerify)
+	s.handle(mux, "DELETE /api/auth/passkeys/{id}", perm.Authenticated, s.passkeysDelete)
 	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
@@ -1254,7 +1268,7 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Posture is a live security snapshot. Set no-store before auth so counts
 		// and 401/503 responses cannot be reused from a browser or proxy cache.
-		if r.URL.Path == "/api/target-gate/posture" {
+		if r.URL.Path == "/api/target-gate/posture" || r.URL.Path == "/api/auth/passkeys" || strings.HasPrefix(r.URL.Path, "/api/auth/passkeys/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		securedAPI.ServeHTTP(w, r)
@@ -5326,7 +5340,7 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		allowed := origin != "" && (originMatchesRequest(r) || loopbackOrigin(r))
+		allowed := origin != "" && (originMatchesRequest(r) || loopbackOrigin(r) || forwardedWebAuthnOriginMatches(r))
 		if origin != "" {
 			w.Header().Add("Vary", "Origin")
 		}

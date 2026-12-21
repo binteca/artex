@@ -25,6 +25,9 @@ var wantPublicRoutes = []string{
 	"POST /api/auth/login",
 	"POST /api/auth/change-password",
 	"POST /api/auth/logout",
+	"GET /api/auth/passkeys/status",
+	"POST /api/auth/passkeys/login/options",
+	"POST /api/auth/passkeys/login/verify",
 	"GET /api/health",
 	"GET /api/ready",
 }

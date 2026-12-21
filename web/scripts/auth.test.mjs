@@ -60,6 +60,7 @@ const sources = {
 // respond(url, init) returns { status, body } for each request.
 function browser(respond, protocol = "https:") {
   const storage = new Map([["artex_token", "synthetic-session"]]);
+  const session = new Map();
   const window = { location: { protocol, href: "/tasks" } };
   const downloads = [];
   const revokedObjectURLs = [];
@@ -97,6 +98,9 @@ function browser(respond, protocol = "https:") {
         document,
         FormData,
         URLSearchParams,
+        AbortController,
+        setTimeout,
+        clearTimeout,
         URL: class extends URL {
           static createObjectURL() {
             return "blob:fixture";
@@ -109,6 +113,11 @@ function browser(respond, protocol = "https:") {
           getItem: (k) => storage.get(k) ?? null,
           setItem: (k, v) => storage.set(k, v),
           removeItem: (k) => storage.delete(k),
+        },
+        sessionStorage: {
+          getItem: (k) => session.get(k) ?? null,
+          setItem: (k, v) => session.set(k, v),
+          removeItem: (k) => session.delete(k),
         },
         fetch: async (url, init) => {
           requests.push({ url, init });
@@ -147,6 +156,7 @@ function browser(respond, protocol = "https:") {
     ...load("@/lib/api"),
     sseCalls,
     storage,
+    session,
     window,
     document,
     requests,
@@ -325,6 +335,35 @@ test("a 401 from /auth/login without a JSON body falls back to Unauthorized", as
   assert.ok(err instanceof b.ApiError && err.status === 401 && err.message === "Unauthorized", String(err));
   assert.equal(b.storage.get("artex_token"), "synthetic-session");
   assert.equal(b.window.location.href, "/tasks");
+});
+
+test("a 401 from /auth/passkeys/login/verify keeps the session and reports the server message", async () => {
+  const b = browser(() => ({ status: 401, body: '{"error":"Passkey verification failed"}' }));
+  const err = await b.api
+    .passkeyLoginVerify({
+      challenge_id: "ch",
+      id: "cred",
+      rawId: "cred",
+      type: "public-key",
+      response: { clientDataJSON: "a", authenticatorData: "b", signature: "c" },
+    })
+    .then(
+      () => assert.fail("passkey verify should fail"),
+      (e) => e,
+    );
+  assert.ok(err instanceof b.ApiError, String(err));
+  assert.equal(err.status, 401);
+  assert.equal(err.message, "Passkey verification failed");
+  assert.equal(b.storage.get("artex_token"), "synthetic-session");
+  assert.equal(b.window.location.href, "/tasks");
+});
+
+test("signOut sets artex_skip_auto_biometric before clearing the session", async () => {
+  const b = browser(() => ({ status: 204, body: "" }));
+  await b.signOut();
+  assert.equal(b.session.get("artex_skip_auto_biometric"), "1");
+  assert.equal(b.storage.has("artex_token"), false);
+  assert.equal(b.window.location.href, "/login");
 });
 
 test("changePassword keeps the session on a wrong current password", async () => {

@@ -132,3 +132,43 @@ func TestCorsAllowsLoopbackDevOrigin(t *testing.T) {
 		})
 	}
 }
+
+func TestCorsAllowsLoopbackProxiedAllowlistedOrigin(t *testing.T) {
+	h := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(200)
+	}))
+	cases := []struct {
+		name       string
+		remoteAddr string
+		xfh        string
+		origin     string
+		allowed    bool
+	}{
+		{"theeye proxied from loopback", "127.0.0.1:44444", "theeye.int", "https://theeye.int", true},
+		{"artex proxied from loopback", "127.0.0.1:44444", "artex.int", "https://artex.int", true},
+		{"evil origin proxied from loopback", "127.0.0.1:44444", "evil.example", "https://evil.example", false},
+		{"mismatched forwarded host", "127.0.0.1:44444", "artex.int", "https://theeye.int", false},
+		{"non-loopback peer cannot use forwarded host", "203.0.113.9:44444", "theeye.int", "https://theeye.int", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1:3203/api/auth/passkeys/status", nil)
+			r.RemoteAddr = tc.remoteAddr
+			r.Header.Set("X-Forwarded-Host", tc.xfh)
+			r.Header.Set("Origin", tc.origin)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+
+			got := w.Header().Get("Access-Control-Allow-Origin")
+			if tc.allowed {
+				if got != tc.origin || w.Code != http.StatusNoContent {
+					t.Fatalf("got origin=%q status=%d, want %q / 204", got, w.Code, tc.origin)
+				}
+				return
+			}
+			if got != "" || w.Code == http.StatusNoContent {
+				t.Fatalf("unexpectedly allowed: origin=%q status=%d", got, w.Code)
+			}
+		})
+	}
+}
