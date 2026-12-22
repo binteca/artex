@@ -3031,5 +3031,13 @@
   "Created {date}": "Dibuat {date}",
   "Last used {date}": "Terakhir digunakan {date}",
   "Never used": "Belum pernah digunakan",
-  "Failed to load passkeys: {error}": "Gagal memuat kunci sandi: {error}"
+  "Failed to load passkeys: {error}": "Gagal memuat kunci sandi: {error}",
+  "Native Biometric Devices": "Perangkat Biometrik Asli",
+  "Hardware-backed Face ID, Touch ID, and Android Biometric devices enrolled against this host ({rpId}). Revoking a device blocks further biometric sign-in until it re-enrolls.": "Perangkat Face ID, Touch ID, dan Biometrik Android berbasis perangkat keras yang terdaftar di host ini ({rpId}). Mencabut perangkat akan memblokir login biometrik hingga didaftarkan ulang.",
+  "Biometric device authentication is disabled on this server.": "Autentikasi biometrik perangkat dinonaktifkan di server ini.",
+  "Biometric device revoked": "Perangkat biometrik dicabut",
+  "Failed to revoke biometric device: {error}": "Gagal mencabut perangkat biometrik: {error}",
+  "Failed to load biometric devices: {error}": "Gagal memuat perangkat biometrik: {error}",
+  "No native biometric devices enrolled yet. Unlock once with Face ID, Touch ID, or Android Biometrics in the Artex app to enroll a device.": "Belum ada perangkat biometrik asli yang terdaftar. Buka kunci sekali dengan Face ID, Touch ID, atau Biometrik Android di aplikasi Artex untuk mendaftarkan perangkat.",
+  "Device ID: {id}": "ID Perangkat: {id}"
 }

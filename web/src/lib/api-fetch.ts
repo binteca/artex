@@ -62,7 +62,12 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     // /auth/login and /auth/passkeys/login/* answer 401 for bad credentials or
     // failed assertions; every other 401 is an expired session. A wrong current
     // password on change-password is a 403.
-    if (path === "/auth/login" || path.startsWith("/auth/passkeys/login/")) {
+    if (
+      path === "/auth/login" ||
+      path.startsWith("/auth/passkeys/login/") ||
+      path === "/auth/biometric/enroll" ||
+      path === "/auth/biometric/verify"
+    ) {
       throw new ApiError(await errorMessage(r, t("Unauthorized")), 401);
     }
     clearSession();

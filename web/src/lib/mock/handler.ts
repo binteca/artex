@@ -1104,6 +1104,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return { enabled: true, rp_id: "localhost", origin: "http://localhost", has_passkeys: false, count: 0 };
   if (path === "/auth/passkeys" && m === "GET") return { passkeys: [] };
   if (path.startsWith("/auth/passkeys/") && m === "DELETE") return undefined;
+  if (path === "/auth/biometric/status" && m === "GET")
+    return { enabled: true, mode: "device-key", rp_id: "localhost" };
+  if (path === "/auth/biometric/devices" && m === "GET") return { devices: [] };
+  if (path.startsWith("/auth/biometric/devices/") && m === "DELETE") return undefined;
   if (path === "/target-gate/posture" && m === "GET") return getMockTargetGatePosture(mockTasks);
 
   // ── task cold archives ──

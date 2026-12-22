@@ -3031,5 +3031,13 @@
   "Created {date}": "建立於 {date}",
   "Last used {date}": "上次使用 {date}",
   "Never used": "從未使用",
-  "Failed to load passkeys: {error}": "載入通行金鑰失敗：{error}"
+  "Failed to load passkeys: {error}": "載入通行金鑰失敗：{error}",
+  "Native Biometric Devices": "原生生物辨識裝置",
+  "Hardware-backed Face ID, Touch ID, and Android Biometric devices enrolled against this host ({rpId}). Revoking a device blocks further biometric sign-in until it re-enrolls.": "已向此主機（{rpId}）註冊的硬體級 Face ID、Touch ID 與 Android 生物辨識裝置。撤銷裝置後將阻止其繼續以生物辨識登入，直到重新註冊。",
+  "Biometric device authentication is disabled on this server.": "此伺服器未啟用生物辨識裝置驗證。",
+  "Biometric device revoked": "已撤銷生物辨識裝置",
+  "Failed to revoke biometric device: {error}": "撤銷生物辨識裝置失敗：{error}",
+  "Failed to load biometric devices: {error}": "載入生物辨識裝置失敗：{error}",
+  "No native biometric devices enrolled yet. Unlock once with Face ID, Touch ID, or Android Biometrics in the Artex app to enroll a device.": "尚未註冊原生生物辨識裝置。在 Artex 應用程式中使用 Face ID、Touch ID 或 Android 生物辨識解鎖一次即可自動註冊裝置。",
+  "Device ID: {id}": "裝置 ID：{id}"
 }

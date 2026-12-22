@@ -358,6 +358,19 @@ test("a 401 from /auth/passkeys/login/verify keeps the session and reports the s
   assert.equal(b.window.location.href, "/tasks");
 });
 
+test("a 401 from /auth/biometric/verify keeps the session and reports the server message", async () => {
+  const b = browser(() => ({ status: 401, body: '{"error":"Invalid biometric signature"}' }));
+  const err = await b.http("/auth/biometric/verify", { method: "POST", body: "{}" }).then(
+    () => assert.fail("biometric verify should fail"),
+    (e) => e,
+  );
+  assert.ok(err instanceof b.ApiError, String(err));
+  assert.equal(err.status, 401);
+  assert.equal(err.message, "Invalid biometric signature");
+  assert.equal(b.storage.get("artex_token"), "synthetic-session");
+  assert.equal(b.window.location.href, "/tasks");
+});
+
 test("signOut sets artex_skip_auto_biometric before clearing the session", async () => {
   const b = browser(() => ({ status: 204, body: "" }));
   await b.signOut();

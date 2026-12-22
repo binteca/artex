@@ -3031,5 +3031,13 @@
   "Created {date}": "Tạo lúc {date}",
   "Last used {date}": "Dùng gần nhất {date}",
   "Never used": "Chưa dùng lần nào",
-  "Failed to load passkeys: {error}": "Không thể tải danh sách khóa sinh trắc học: {error}"
+  "Failed to load passkeys: {error}": "Không thể tải danh sách khóa sinh trắc học: {error}",
+  "Native Biometric Devices": "Thiết bị sinh trắc học gốc",
+  "Hardware-backed Face ID, Touch ID, and Android Biometric devices enrolled against this host ({rpId}). Revoking a device blocks further biometric sign-in until it re-enrolls.": "Các thiết bị Face ID, Touch ID và Sinh trắc học Android được bảo vệ bằng phần cứng đã đăng ký với máy chủ này ({rpId}). Thu hồi thiết bị sẽ chặn đăng nhập sinh trắc học cho đến khi đăng ký lại.",
+  "Biometric device authentication is disabled on this server.": "Xác thực sinh trắc học theo thiết bị đã bị tắt trên máy chủ này.",
+  "Biometric device revoked": "Đã thu hồi thiết bị sinh trắc học",
+  "Failed to revoke biometric device: {error}": "Không thể thu hồi thiết bị sinh trắc học: {error}",
+  "Failed to load biometric devices: {error}": "Không thể tải danh sách thiết bị sinh trắc học: {error}",
+  "No native biometric devices enrolled yet. Unlock once with Face ID, Touch ID, or Android Biometrics in the Artex app to enroll a device.": "Chưa có thiết bị sinh trắc học gốc nào được đăng ký. Hãy mở khóa một lần bằng Face ID, Touch ID hoặc Sinh trắc học Android trong ứng dụng Artex để đăng ký thiết bị.",
+  "Device ID: {id}": "ID thiết bị: {id}"
 }

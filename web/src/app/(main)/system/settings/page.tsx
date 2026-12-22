@@ -30,6 +30,7 @@ import { useReadState } from "@/lib/query/use-fresh-read";
 import type { Settings } from "@/lib/types";
 
 import { initialSystemSettingsPageState, systemSettingsPageReducer } from "./_state/system-settings-page.reducer";
+import { BiometricDevicesCard } from "./biometric-devices-card";
 import { NoiseProfileCard } from "./noise-profile-card";
 import { PasskeysCard } from "./passkeys-card";
 import { SSRFVerificationCard } from "./ssrf-verification-card";
@@ -356,6 +357,7 @@ export default function SystemSettingsPage() {
           column-gap only covers the gaps between columns; row spacing must come from the children. */}
       <div className="columns-1 gap-4 md:gap-6 lg:columns-2">
         <PasskeysCard />
+        <BiometricDevicesCard />
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">

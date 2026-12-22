@@ -24,6 +24,8 @@ import type {
   Audit,
   BatchCategoryItem,
   BatchControlItem,
+  BiometricDeviceItem,
+  BiometricStatus,
   ChatAttachment,
   ChatBridge,
   ChatBridgeIdentity,
@@ -436,6 +438,10 @@ export const api = {
   passkeyRegisterVerify: (body: PasskeyRegisterVerifyRequest) =>
     post<PasskeyItem>("/auth/passkeys/register/verify", body),
   deletePasskey: (id: string) => del<void>(`/auth/passkeys/${encodeURIComponent(id)}`),
+  biometricStatus: () => get<BiometricStatus>("/auth/biometric/status"),
+  biometricDevices: () =>
+    get<{ devices: BiometricDeviceItem[] }>("/auth/biometric/devices").then((r) => arr(r.devices)),
+  revokeBiometricDevice: (deviceId: string) => del<void>(`/auth/biometric/devices/${encodeURIComponent(deviceId)}`),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>

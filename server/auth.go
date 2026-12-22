@@ -812,6 +812,17 @@ func isAuthExemptPath(p string) bool {
 			return false
 		}
 	}
+	if p == "/api/auth/biometric" || strings.HasPrefix(p, "/api/auth/biometric/") {
+		switch p {
+		case "/api/auth/biometric/status",
+			"/api/auth/biometric/challenge",
+			"/api/auth/biometric/enroll",
+			"/api/auth/biometric/verify":
+			return true
+		default:
+			return false
+		}
+	}
 	return true
 }
 

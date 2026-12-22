@@ -3031,5 +3031,13 @@
   "Created {date}": "Oluşturuldu: {date}",
   "Last used {date}": "Son kullanım: {date}",
   "Never used": "Hiç kullanılmadı",
-  "Failed to load passkeys: {error}": "Geçiş anahtarları yüklenemedi: {error}"
+  "Failed to load passkeys: {error}": "Geçiş anahtarları yüklenemedi: {error}",
+  "Native Biometric Devices": "Yerel Biyometrik Cihazlar",
+  "Hardware-backed Face ID, Touch ID, and Android Biometric devices enrolled against this host ({rpId}). Revoking a device blocks further biometric sign-in until it re-enrolls.": "Bu ana makineye ({rpId}) kayıtlı donanım destekli Face ID, Touch ID ve Android Biyometrik cihazlar. Bir cihazı iptal etmek, yeniden kaydedilene kadar biyometrik oturum açmayı engeller.",
+  "Biometric device authentication is disabled on this server.": "Cihaz biyometrik kimlik doğrulaması bu sunucuda devre dışı.",
+  "Biometric device revoked": "Biyometrik cihaz iptal edildi",
+  "Failed to revoke biometric device: {error}": "Biyometrik cihaz iptal edilemedi: {error}",
+  "Failed to load biometric devices: {error}": "Biyometrik cihazlar yüklenemedi: {error}",
+  "No native biometric devices enrolled yet. Unlock once with Face ID, Touch ID, or Android Biometrics in the Artex app to enroll a device.": "Henüz kayıtlı yerel biyometrik cihaz yok. Bir cihaz kaydetmek için Artex uygulamasında Face ID, Touch ID veya Android Biyometri ile bir kez kilidi açın.",
+  "Device ID: {id}": "Cihaz Kimliği: {id}"
 }

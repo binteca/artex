@@ -2161,3 +2161,19 @@ export interface PasskeyRegisterVerifyRequest {
     publicKeyAlgorithm?: number;
   };
 }
+
+export interface BiometricStatus {
+  enabled: boolean;
+  mode: string;
+  rp_id: string;
+}
+
+export interface BiometricDeviceItem {
+  id: string;
+  device_id: string;
+  device_label: string;
+  platform: "ios" | "macos" | "android" | "desktop" | (string & {});
+  rp_id: string;
+  created_at: string;
+  last_used_at?: string | null;
+}

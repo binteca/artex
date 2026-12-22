@@ -28,6 +28,10 @@ var wantPublicRoutes = []string{
 	"GET /api/auth/passkeys/status",
 	"POST /api/auth/passkeys/login/options",
 	"POST /api/auth/passkeys/login/verify",
+	"GET /api/auth/biometric/status",
+	"POST /api/auth/biometric/challenge",
+	"POST /api/auth/biometric/enroll",
+	"POST /api/auth/biometric/verify",
 	"GET /api/health",
 	"GET /api/ready",
 }

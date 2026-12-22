@@ -102,6 +102,16 @@ type Server struct {
 	webauthnMu         sync.Mutex
 	webauthnChallenges *webauthnChallengeStore
 
+	// Native biometric device-key auth: biometricDevices overrides m.pg in unit
+	// tests; biometricChallenges holds single-use random 32-byte challenges bound
+	// to (rp_id, device_id). When WithSecretScrub is enabled, the startup SHA-256
+	// hash list is captured before ScrubSecretEnv removes it from child env.
+	biometricDevices        biometricDeviceStore
+	biometricMu             sync.Mutex
+	biometricChallenges     *biometricChallengeStore
+	biometricTokenEnvVal    string
+	biometricTokenEnvLocked bool
+
 	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
 	// production (strict public-only default; only exact host:port entries in
 	// ARTEX_LLM_PRIVATE_ENDPOINTS may resolve to private addresses).
@@ -385,6 +395,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// restoring runtimes resumes workers that run shells, and MCP discovery starts
 	// stdio servers.
 	if s.scrubSecrets {
+		s.biometricTokenEnvVal = os.Getenv(biometricTokenEnvName)
+		s.biometricTokenEnvLocked = true
 		ScrubSecretEnv()
 	}
 	// Fill the tool cache for any enabled MCP that has none yet (notably the
@@ -903,6 +915,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/auth/passkeys/register/options", perm.Authenticated, s.passkeysRegisterOptions)
 	s.handle(mux, "POST /api/auth/passkeys/register/verify", perm.Authenticated, s.passkeysRegisterVerify)
 	s.handle(mux, "DELETE /api/auth/passkeys/{id}", perm.Authenticated, s.passkeysDelete)
+	s.handle(mux, "GET /api/auth/biometric/status", perm.Public, s.biometricStatus)
+	s.handle(mux, "POST /api/auth/biometric/challenge", perm.Public, s.biometricChallenge)
+	s.handle(mux, "POST /api/auth/biometric/enroll", perm.Public, s.biometricEnroll)
+	s.handle(mux, "POST /api/auth/biometric/verify", perm.Public, s.biometricVerify)
+	s.handle(mux, "GET /api/auth/biometric/devices", perm.Authenticated, s.biometricDevicesList)
+	s.handle(mux, "DELETE /api/auth/biometric/devices/{device_id}", perm.Authenticated, s.biometricDeviceRevoke)
 	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
@@ -1268,7 +1286,9 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Posture is a live security snapshot. Set no-store before auth so counts
 		// and 401/503 responses cannot be reused from a browser or proxy cache.
-		if r.URL.Path == "/api/target-gate/posture" || r.URL.Path == "/api/auth/passkeys" || strings.HasPrefix(r.URL.Path, "/api/auth/passkeys/") {
+		if r.URL.Path == "/api/target-gate/posture" ||
+			r.URL.Path == "/api/auth/passkeys" || strings.HasPrefix(r.URL.Path, "/api/auth/passkeys/") ||
+			r.URL.Path == "/api/auth/biometric" || strings.HasPrefix(r.URL.Path, "/api/auth/biometric/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		securedAPI.ServeHTTP(w, r)
@@ -5347,7 +5367,11 @@ func cors(next http.Handler) http.Handler {
 		if allowed {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID")
+			allowHeaders := "Content-Type, Authorization, Last-Event-ID"
+			if strings.HasPrefix(r.URL.Path, "/api/auth/biometric/") {
+				allowHeaders += ", " + biometricTokenHeader
+			}
+			w.Header().Set("Access-Control-Allow-Headers", allowHeaders)
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(204)
 				return

@@ -3031,5 +3031,13 @@
   "Created {date}": "Créée le {date}",
   "Last used {date}": "Dernière utilisation : {date}",
   "Never used": "Jamais utilisée",
-  "Failed to load passkeys: {error}": "Échec du chargement des clés biométriques : {error}"
+  "Failed to load passkeys: {error}": "Échec du chargement des clés biométriques : {error}",
+  "Native Biometric Devices": "Appareils biométriques natifs",
+  "Hardware-backed Face ID, Touch ID, and Android Biometric devices enrolled against this host ({rpId}). Revoking a device blocks further biometric sign-in until it re-enrolls.": "Appareils Face ID, Touch ID et biométrie Android adossés au matériel enregistrés sur cet hôte ({rpId}). La révocation d'un appareil bloque les connexions biométriques jusqu'à un nouvel enregistrement.",
+  "Biometric device authentication is disabled on this server.": "L'authentification biométrique par appareil est désactivée sur ce serveur.",
+  "Biometric device revoked": "Appareil biométrique révoqué",
+  "Failed to revoke biometric device: {error}": "Échec de la révocation de l'appareil biométrique : {error}",
+  "Failed to load biometric devices: {error}": "Échec du chargement des appareils biométriques : {error}",
+  "No native biometric devices enrolled yet. Unlock once with Face ID, Touch ID, or Android Biometrics in the Artex app to enroll a device.": "Aucun appareil biométrique natif enregistré pour le moment. Déverrouillez une fois avec Face ID, Touch ID ou la biométrie Android dans l'application Artex pour enregistrer un appareil.",
+  "Device ID: {id}": "ID de l'appareil : {id}"
 }

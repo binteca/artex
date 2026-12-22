@@ -33,4 +33,6 @@ export const queryKeys = {
   taskJepa: (taskId: string) => ["taskJepa", taskId] as const,
   passkeys: () => ["passkeys"] as const,
   passkeyStatus: () => ["passkeyStatus"] as const,
+  biometricStatus: () => ["biometricStatus"] as const,
+  biometricDevices: () => ["biometricDevices"] as const,
 };
